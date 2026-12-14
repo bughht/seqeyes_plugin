@@ -375,7 +375,7 @@ window.addEventListener('message',function(e){
     }else if(m.phase==='done'){
       fill.style.width='100%';pct.textContent='100%';
       text.textContent=m.text||'Ready';
-      setTimeout(function(){overlay.style.display='none';},500);
+      overlay.style.display='none';
     }else{
       fill.style.width=(m.percent||0)+'%';
       pct.textContent=(m.percent||0)+'%';
@@ -384,6 +384,7 @@ window.addEventListener('message',function(e){
     return;
   }
   if(m.type==='sequenceData'){
+    resetRfDetails(m.sequenceGeneration,null);
     resetWaveformDetail(m.sequenceGeneration);SeqEyesMarkers.reset();
     try{
       BL=unpackSequenceBlocks(m.blocks,m.sampleTimes,m.sampleValues,m.sampleCount||0);
@@ -395,6 +396,7 @@ window.addEventListener('message',function(e){
     setViewerNotice('sequence',m.notices&&m.notices.length?m.notices:null);
     setViewerNotice('kspaceOverrideFailure',null);setKspaceSafetyWarning(m.kspaceSafety||null);
     setViewerNotice('m1',null);setViewerNotice('pns',null);setViewerNotice('pnsThreshold',null);
+    setViewerNotice('pnsCoarse',null);setViewerNotice('pnsDetail',null);
     waveformOverview=createWaveformOverview(BL);
     RR=m.rfRaster||RR;AR=m.adcRaster||AR;BR=m.blockRaster||BR;
     blockPos=m.blockPositions||[];
@@ -415,11 +417,11 @@ window.addEventListener('message',function(e){
     SeqEyesPanel.onSequenceLoaded();
     /* Ask the host to re-apply the ASC profile it remembered from an earlier
        session.  Sent only now because PNS needs the sequence's blocks, and
-       gated on the settings switch so one "no" covers both hosts.  The
-       extension ignores it once a profile is loaded, so a second sequence in
-       the same tab costs nothing. */
+       gated on the settings switch so one "no" covers both hosts. */
     if(vscApi&&SeqEyesPrefs.enabled())vscApi.postMessage({command:'restoreAsc'});
     requestAnimationFrame(function(){refreshLayout();draw();drawKs();drawMinimap();});
+  }else if(m.type==='rfResponse'){
+    if(m.sequenceGeneration===rfDetails.generation)finishRfDetail(m.key,m.response);
   }else if(m.type==='waveformDetailData'){
     var detailBlocks;
     try{
@@ -502,6 +504,12 @@ window.addEventListener('message',function(e){
     if(m.sequenceGeneration!==labelGeneration)return;
     labelBusy=false;buildLegend();
     setViewerNotice('labels','The MDH labels could not be evaluated: '+(m.message||'unknown error')+'.');
+  }else if(m.type==='pnsWindowOnly'){
+    if(m.sequenceGeneration!==labelGeneration)return;
+    pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
+    pnsData={windowOnly:true,coarse:true};pnsWindowData=null;pnsWindowPending=null;
+    setViewerNotice('pns',null);setViewerNotice('pnsDetail',null);setViewerNotice('pnsThreshold',null);
+    chVis[7]=true;gMax[7]=100;buildLegend();draw();
   }else if(m.type==='pnsData'){
     pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
     if(m.pns&&m.pns.valid){
@@ -515,11 +523,26 @@ window.addEventListener('message',function(e){
       setViewerNotice('pns','PNS calculation failed: '+((m.pns&&m.pns.error)||'unknown error')+' Zoom in to inspect waveform detail.');
     }
   }else if(m.type==='pnsWindowData'){
-    if(pnsWindowPending&&m.requestId!==pnsWindowPending.requestId)return;
+    if(!pnsWindowPending||m.requestId!==pnsWindowPending.requestId)return;
+    var requested=pnsWindowPending;
     pnsWindowPending=null;
     if(m.pns&&m.pns.valid){
       pnsWindowData=createPnsSeriesPayload(m.pns);
+      // The samples can end before the requested time in a gradient-free
+      // delay. That gap has already been queried and needs no further request.
+      pnsWindowData.startSec=requested.startSec;pnsWindowData.endSec=requested.endSec;
+      if(pnsData.windowOnly){
+        gMax[7]=pnsPlotMax(pnsData,pnsWindowData);
+        pnsWindowData.ok=m.pns.ok;
+        setViewerNotice('pnsDetail',null);
+      }
       draw();
+      if(m.confirmRender&&vscApi&&pnsSeriesShown(ox,ox+visibleDuration())===pnsWindowData&&
+         mc.width>0&&mc.height>0&&document.getElementById('poverlay').style.display==='none'){
+        vscApi.postMessage({command:'pnsWindowRendered',sequenceGeneration:labelGeneration});
+      }
+    }else if(pnsData.windowOnly){
+      setViewerNotice('pnsDetail','PNS detail unavailable: '+((m.pns&&m.pns.error)||'no samples in view'));
     }
   }else if(m.type==='pnsError'){
     pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
@@ -584,9 +607,20 @@ function computeGlobalMax(){
     if(b.gy&&b.gy.ty!=='none'&&Math.abs(b.gy.a||0)>gMax[3])gMax[3]=Math.abs(b.gy.a);
     if(b.gz&&b.gz.ty!=='none'&&Math.abs(b.gz.a||0)>gMax[4])gMax[4]=Math.abs(b.gz.a);
   }
-  if(pnsData)gMax[7]=Math.max(gMax[7],pnsData.x.maxAbs,pnsData.y.maxAbs,pnsData.z.maxAbs,pnsData.n.maxAbs);
+  if(pnsData)gMax[7]=pnsPlotMax(pnsData,pnsWindowData);
   if(m1Data){gMax[8]=Math.max(gMax[8],m1Data.x.maxAbs);gMax[9]=Math.max(gMax[9],m1Data.y.maxAbs);gMax[10]=Math.max(gMax[10],m1Data.z.maxAbs);}
   gMax[0]=Math.max(gMax[0],100);
+}
+
+function pnsPlotMax(overview,detail){
+  var data=overview.windowOnly?detail:overview;
+  if(!data)return 100;
+  return Math.max(overview.windowOnly?100:0.001,data.x.maxAbs,data.y.maxAbs,data.z.maxAbs,data.n.maxAbs);
+}
+
+function pnsWindowNotice(detailed){
+  return 'PNS covers the displayed window only. No full-sequence PNS check was performed.'+
+    (detailed?'':' Zoom in to see local PNS.');
 }
 
 function createPnsSeriesPayload(pns){
@@ -670,6 +704,7 @@ function requestPnsWindow(vs,ve){
   if(!shouldRequestFinePnsWindow(vs,ve))return;
   if(pnsWindowCovers(pnsWindowData,vs,ve)||pnsWindowCovers(pnsWindowPending,vs,ve))return;
   var dur=Math.max(ve-vs,minRasterTime()),pad=Math.max(dur*.5,seqTiming&&seqTiming.trTimeSec?seqTiming.trTimeSec:0);
+  pad=Math.min(pad,seqTiming.derivedDetailMaxViewSec*.5);
   var start=Math.max(0,vs-pad),end=Math.min(TD||ve,ve+pad);
   pnsWindowPending={startSec:start,endSec:end,requestId:++pnsWindowRequestId};
   vscApi.postMessage({command:'calculatePnsWindow',requestId:pnsWindowPending.requestId,startSec:start,endSec:end,maxPoints:120000});
@@ -684,11 +719,19 @@ function requestPnsWindow(vs,ve){
 function pnsSeriesShown(vs,ve){
   if(!pnsData)return null;
   if(shouldRequestFinePnsWindow(vs,ve)&&pnsWindowCovers(pnsWindowData,vs,ve))return pnsWindowData;
-  return pnsData;
+  return pnsData.windowOnly?null:pnsData;
 }
 
 function pnsSeriesForView(vs,ve){
   if(!pnsData)return null;
+  if(pnsData.windowOnly){
+    var detailed=shouldRequestFinePnsWindow(vs,ve);
+    setViewerNotice('pnsCoarse',pnsWindowNotice(detailed));
+    if(detailed)requestPnsWindow(vs,ve);
+    var shown=pnsSeriesShown(vs,ve);
+    setViewerNotice('pnsThreshold',shown&&shown.ok===false?'PNS warning: predicted level reaches or exceeds 100% in the detailed view.':null);
+    return shown;
+  }
   if(shouldRequestFinePnsWindow(vs,ve)){
     requestPnsWindow(vs,ve);
     if(pnsWindowCovers(pnsWindowData,vs,ve)){setViewerNotice('pnsCoarse','Large sequence: full sequence uses bounded PNS; the current view is detailed.');return pnsWindowData;}
@@ -699,208 +742,9 @@ function pnsSeriesForView(vs,ve){
 
 /* ── Minimap ──────────────────────────────────────────────────────────── */
 var mmCanvas=document.getElementById('mmc'),mmCtx=mmCanvas.getContext('2d');
-/* Offscreen cache: static block bands rendered once, then blitted each frame.
- * Invalidated on data load or theme change. */
-var mmCache=null, mmCacheW=0, mmCacheDpr=0;
-
-/** (Re)build the offscreen minimap cache using ImageData pixel‑buffer rendering.
- *  Avoids O(blocks) canvas API calls — instead does one integer‑array pass
- *  per block and a single putImageData() at the end.  ~20× faster than fillRect. */
-function buildMinimapCache(){
-  mmCache=null;
-  if(!TD||TD<=0||!BL.length)return;
-  var dpr=window.devicePixelRatio||1;
-  var W=mmCanvas.width, H=mmCanvas.height;  // physical pixels
-  if(W<=0||H<=0)return;
-
-  var s=getComputedStyle(document.body);
-  var cssW=W/dpr, scM=cssW/TD;
-
-  // Parse theme colours → [r,g,b]
-  var rfRGB=parseHexRGB(s.getPropertyValue('--rf').trim());
-  var gxRGB=parseHexRGB(s.getPropertyValue('--gx').trim());
-  var gyRGB=parseHexRGB(s.getPropertyValue('--gy').trim());
-  var gzRGB=parseHexRGB(s.getPropertyValue('--gz').trim());
-  var adcRGB=parseHexRGB(s.getPropertyValue('--adc').trim());
-  var bgRGB=parseHexRGB(s.getPropertyValue('--trbg').trim());
-
-  // Band layout in physical pixels
-  var rfY0=0, rfY1=5*dpr;
-  var gY0=5*dpr, gH=2*dpr;
-  var aY0=11*dpr, aY1=H;
-
-  // ── Step 1: accumulate per‑pixel‑column counters ──
-  // For each pixel column we store a hit count per band (integer 0..255).
-  var pw=Math.max(1,Math.ceil(cssW));
-  var rfCnt=new Uint8Array(pw), adcCnt=new Uint8Array(pw);
-  var gxCnt=new Uint8Array(pw), gyCnt=new Uint8Array(pw), gzCnt=new Uint8Array(pw);
-
-  // Stride: for very large sequences, skip blocks that map to sub‑pixel positions
-  var stride=BL.length>20000?Math.floor(BL.length/15000):1;
-
-  for(var i=0;i<BL.length;i+=stride){
-    var b=BL[i];
-    var px0=Math.floor(b.s*scM), px1=Math.ceil((b.s+b.d)*scM);
-    if(px0>=pw)continue;
-    px0=Math.max(0,px0);px1=Math.min(pw,px1);
-
-    if(b.rf) for(var p=px0;p<px1;p++){if(rfCnt[p]<255)rfCnt[p]++;}
-    if(b.gx&&b.gx.ty!=='none') for(var p=px0;p<px1;p++){if(gxCnt[p]<255)gxCnt[p]++;}
-    if(b.gy&&b.gy.ty!=='none') for(var p=px0;p<px1;p++){if(gyCnt[p]<255)gyCnt[p]++;}
-    if(b.gz&&b.gz.ty!=='none') for(var p=px0;p<px1;p++){if(gzCnt[p]<255)gzCnt[p]++;}
-    if(b.adc) for(var p=px0;p<px1;p++){if(adcCnt[p]<255)adcCnt[p]++;}
-  }
-
-  // ── Step 2: build ImageData from counters ──
-  var imgData=new ImageData(W,H);
-  var d=imgData.data;
-  // Fill background first
-  for(var y=0;y<H;y++){
-    for(var x=0;x<W;x++){
-      var idx=(y*W+x)*4;
-      d[idx]=bgRGB[0];d[idx+1]=bgRGB[1];d[idx+2]=bgRGB[2];d[idx+3]=255;
-    }
-  }
-  // Overlay each band — alpha proportional to hit count, clamped
-  for(var px=0;px<pw;px++){
-    var x0=Math.floor(px*dpr), x1=Math.floor((px+1)*dpr);
-    if(x1<=x0)x1=x0+1;
-
-    // RF band
-    if(rfCnt[px]>0){
-      var a=Math.min(140,rfCnt[px]*55);
-      fillBand(d,W,x0,x1,rfY0,rfY1,rfRGB[0],rfRGB[1],rfRGB[2],a);
-    }
-    // Gx band
-    if(gxCnt[px]>0){
-      var a=Math.min(150,gxCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0,gY0+gH,gxRGB[0],gxRGB[1],gxRGB[2],a);
-    }
-    // Gy band
-    if(gyCnt[px]>0){
-      var a=Math.min(150,gyCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0+gH,gY0+2*gH,gyRGB[0],gyRGB[1],gyRGB[2],a);
-    }
-    // Gz band
-    if(gzCnt[px]>0){
-      var a=Math.min(150,gzCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0+2*gH,gY0+3*gH,gzRGB[0],gzRGB[1],gzRGB[2],a);
-    }
-    // ADC band
-    if(adcCnt[px]>0){
-      var a=Math.min(130,adcCnt[px]*50);
-      fillBand(d,W,x0,x1,aY0,aY1,adcRGB[0],adcRGB[1],adcRGB[2],a);
-    }
-  }
-
-  // Write to offscreen canvas
-  var oc=document.createElement('canvas');
-  oc.width=W;oc.height=H;
-  oc.getContext('2d').putImageData(imgData,0,0);
-  mmCache=oc;mmCacheW=W;mmCacheDpr=dpr;
-}
-
-/** Fill a rectangular band in the ImageData buffer with alpha blending. */
-function fillBand(d,W,x0,x1,y0,y1,r,g,b,a){
-  for(var y=y0;y<y1;y++){
-    for(var x=x0;x<x1;x++){
-      var i=(y*W+x)*4;
-      var srcA=a/255, dstA=d[i+3]/255;
-      var outA=srcA+dstA*(1-srcA);
-      if(outA<0.001)continue;
-      d[i]  =(r*srcA+d[i]  *dstA*(1-srcA))/outA;
-      d[i+1]=(g*srcA+d[i+1]*dstA*(1-srcA))/outA;
-      d[i+2]=(b*srcA+d[i+2]*dstA*(1-srcA))/outA;
-      d[i+3]=Math.round(outA*255);
-    }
-  }
-}
-
-/** Parse a hex colour (#rrggbb or #rgb) to [r,g,b]. */
-function parseHexRGB(c){
-  if(!c||c[0]!=='#')return[128,128,128];
-  var h=c.substring(1);
-  if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
-  return[parseInt(h.substring(0,2),16),parseInt(h.substring(2,4),16),parseInt(h.substring(4,6),16)];
-}
-
-/** Fast per‑frame draw: blit cache + dynamic viewport highlight + TR lines + text. */
+var mmCache=null;
 function drawMinimap(){
-  var dpr=window.devicePixelRatio||1;
-  var W=mmCanvas.width/dpr, H=mmCanvas.height/dpr;
-  mmCtx.globalAlpha=1;  // reset — prevent stale alpha from previous draws
-  mmCtx.clearRect(0,0,W,H);
-  if(!TD||TD<=0)return;
-  var s=getComputedStyle(document.body);
-
-  // Rebuild cache when needed (data changed, theme changed, or DPR changed)
-  if(!mmCache||mmCacheW!==mmCanvas.width||mmCacheDpr!==dpr){
-    buildMinimapCache();
-  }
-
-  // ── Blit cached block bands ──
-  if(mmCache){
-    // The cache is built at device resolution while this context carries a
-    // scale(dpr) transform, so it must be given the CSS-pixel destination
-    // size.  Without it the cache draws dpr times too wide and only the
-    // leading 1/dpr of the sequence stays on the strip.
-    mmCtx.drawImage(mmCache,0,0,W,H);
-  }else{
-    mmCtx.fillStyle=s.getPropertyValue('--trbg').trim();mmCtx.fillRect(0,0,W,H);
-  }
-
-  if(!BL.length)return;
-  var scM=W/TD;
-
-  // ── TR boundary lines ──
-  if(seqTiming&&seqTiming.trTimeSec>0&&seqTiming.trCount>1){
-    mmCtx.strokeStyle=s.getPropertyValue('--fg').trim();
-    mmCtx.globalAlpha=0.10;mmCtx.lineWidth=0.4;
-    mmCtx.beginPath();
-    var trStep=Math.max(1,Math.ceil(seqTiming.trCount/Math.max(1,W)));
-    for(var tr=0;tr<=seqTiming.trCount;tr+=trStep){
-      var tx=tr*seqTiming.trTimeSec*scM;
-      if(tx<=W){mmCtx.moveTo(tx,0);mmCtx.lineTo(tx,H);}
-    }
-    mmCtx.stroke();mmCtx.globalAlpha=1;
-  }
-
-  // ── Viewport highlight ──
-  var mcW=mc.width/dpr;
-  var visibleDur = plotWidth() / Math.max(sc, 1e-12);
-  var vx0=ox*scM, vx1=(ox+visibleDur)*scM;
-  vx0=Math.max(0,vx0);vx1=Math.min(W,vx1);
-  var vw=Math.max(2,vx1-vx0);
-  // Subtle wash
-  mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.18;
-  mmCtx.fillRect(vx0,0,vw,H);
-  // Edge markers — only when viewport is not flush against the canvas edge
-  mmCtx.globalAlpha=0.45;
-  mmCtx.fillStyle=s.getPropertyValue('--adc').trim();
-  if(vx0>0.5)mmCtx.fillRect(vx0,0,1,H);
-  if(vx1<W-0.5)mmCtx.fillRect(vx1-1,0,1,H);
-  mmCtx.globalAlpha=1;
-
-  // ── Info text ──
-  var info='';
-  if(seqTiming){
-    if(seqTiming.trTimeSec>0)info+='TR='+fmtDur2(seqTiming.trTimeSec)+(seqTiming.hasExplicitTR?'':'~')+'  ';
-    if(seqTiming.teTimeSec>0)info+='TE='+fmtDur2(seqTiming.teTimeSec)+'  ';
-    if(seqTiming.trCount>1)info+=seqTiming.trCount+' TRs';
-  }
-  if(info){
-    mmCtx.fillStyle='rgba(0,0,0,0.35)';mmCtx.font='9px monospace';mmCtx.textAlign='left';
-    mmCtx.fillText(info,5,H-3);
-    mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.9;
-    mmCtx.fillText(info,4,H-4);
-    mmCtx.globalAlpha=1;
-  }
-}
-
-function fmtDur2(s){
-  if(s>=1)return s.toFixed(2)+'s';
-  if(s>=0.001)return(s*1e3).toFixed(1)+'ms';
-  return(s*1e6).toFixed(0)+'\u00b5s';
+  mmCache=SeqEyesMinimap.draw(mmCtx,mmCache,BL,TD,seqTiming,ox,visibleDuration());
 }
 
 /* ── Canvas resize ────────────────────────────────────────────────────── */
@@ -989,10 +833,9 @@ function zoomAtCenter(zf){
 function fitToFirstTR(){
   if(!seqTiming||seqTiming.trTimeSec<=0){fit();return;}
   var w=mc.width/(window.devicePixelRatio||1);
-  // Show first TR with 10% padding on each side
-  var trDur=seqTiming.trTimeSec;
-  sc=(w-M.l-M.r)/(trDur*1.2);
-  ox=Math.max(0,-trDur*0.1);  // small negative offset for left padding
+  var view=initialRfView(BL,seqTiming.trTimeSec);
+  sc=(w-M.l-M.r)/view.duration;
+  ox=view.start;
   clampView();
 }
 

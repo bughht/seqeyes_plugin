@@ -18,6 +18,7 @@ import type {
 } from './types';
 import { ExtType, VER_PRE_14 } from './types';
 import { classifyRfUses } from './rfClassification';
+import { deferRfResponses, rfResponseKey } from './computeBudget';
 import { analyzeRfResponse, type RfGradientContext } from './rfResponse';
 import { detectPtxTimeShapeChannels } from './rfWaveform';
 
@@ -58,9 +59,17 @@ function effPhaseOff(phaseOffset: number, phasePPM: number, b0: number): number 
     return phaseOffset + phasePPM * 1e-6 * GAMMA_HZ_T * b0;
 }
 
-/** Decode all blocks into render‑ready waveforms. */
-export function decodeAllBlocks(seq: PulseqSequence): DecodedBlock[] {
-    return decodeBlockRange(seq, 0, seq.blocks.length, createSequenceDecodeContext(seq));
+export interface DecodeOptions {
+    skipRfResponse?: boolean;
+}
+
+/** Decode all blocks into render-ready waveforms. */
+export function decodeAllBlocks(seq: PulseqSequence, options?: DecodeOptions): DecodedBlock[] {
+    return decodeBlockRange(seq, 0, seq.blocks.length, createSequenceDecodeContext(seq, options));
+}
+
+export function createDisplayDecodeContext(seq: PulseqSequence): SequenceDecodeContext {
+    return createSequenceDecodeContext(seq, { skipRfResponse: deferRfResponses(seq) });
 }
 
 export interface SequenceDecodeContext {
@@ -87,13 +96,14 @@ export const UNANALYZED_RF_RESPONSE: ReturnType<typeof analyzeRfResponse> = Obje
 }) as ReturnType<typeof analyzeRfResponse>;
 
 /** Build reusable timing and RF metadata for indexed block-range decoding. */
-export function createSequenceDecodeContext(seq: PulseqSequence): SequenceDecodeContext {
+export function createSequenceDecodeContext(seq: PulseqSequence, options: DecodeOptions = {}): SequenceDecodeContext {
     const blockStartTimes = new Float64Array(seq.blocks.length + 1);
     for (let index = 0; index < seq.blocks.length; index++) {
         blockStartTimes[index + 1] = blockStartTimes[index] + blockDurationSeconds(seq, seq.blocks[index]);
     }
     return {
         sequence: seq,
+        skipRfResponse: options.skipRfResponse,
         blockStartTimes,
         classifiedRfUses: classifyRfUses(seq),
         rfResponseCache: new Map<string, ReturnType<typeof analyzeRfResponse>>(),
@@ -143,13 +153,12 @@ export function decodeBlockRange(
             const rf = seq.rfs.get(block.rfId);
             if (rf) {
                 const use = context.classifiedRfUses[i];
-                const key = `${rf.id}:${block.gxId}:${block.gyId}:${block.gzId}`;
-                let response = context.rfResponseCache.get(key);
-                if (!response) {
-                    response = context.skipRfResponse
-                        ? UNANALYZED_RF_RESPONSE
-                        : analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
-                    context.rfResponseCache.set(key, response);
+                let response = UNANALYZED_RF_RESPONSE;
+                if (!context.skipRfResponse) {
+                    const key = rfResponseKey(block);
+                    const cached = context.rfResponseCache.get(key);
+                    response = cached ?? analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
+                    if (!cached) context.rfResponseCache.set(key, response);
                 }
                 db.rf = decodeRF(seq, rf, cumulative, dur, use, response);
             }
@@ -225,6 +234,24 @@ function rfGradientContext(
     return {
         axes: [axis(block.gxId, 'gx'), axis(block.gyId, 'gy'), axis(block.gzId, 'gz')],
         freqOffsetHz: effFreqOff(rf.freqOffset, rf.freqPPM, getB0(seq)),
+    };
+}
+
+/** Only the selected pulse's three shapes and local gradients cross the worker boundary. */
+export function rfResponseInput(context: SequenceDecodeContext, index: number) {
+    const seq = context.sequence;
+    const block = seq.blocks[index];
+    const rf = block && seq.rfs.get(block.rfId);
+    if (!rf || !Number.isInteger(index)) throw new Error('No RF event at this index.');
+    const shapes: PulseqSequence['shapes'] = new Map();
+    for (const id of [rf.magShapeId, rf.phaseShapeId, rf.timeShapeId]) {
+        const shape = seq.shapes.get(id);
+        if (shape) shapes.set(id, shape);
+    }
+    return {
+        rf, sequence: { shapes, rasterTimes: seq.rasterTimes },
+        use: context.classifiedRfUses[index],
+        gradient: rfGradientContext(seq, block, rf, blockDurationSeconds(seq, block)),
     };
 }
 

@@ -1,5 +1,6 @@
 import { fftInPlace, nextPowerOfTwo } from './fft';
-import type { PulseqSequence, RFEntry, RFResponseAnalysis, RFResponseAxis, RFResponseBand } from './types';
+import type { RFEntry, RFResponseAnalysis, RFResponseAxis, RFResponseBand } from './types';
+import type { RfShapeSource } from './rfWaveform';
 import { forEachRasterCell, rasterCellCount, rasterCellsFromShapes, rfShapeArrays } from './rfWaveform';
 import { cellMeanGradients, mergeAxes, piecesKAt, type AxisPoints } from '../sim/program/pwl';
 
@@ -88,7 +89,7 @@ interface GradientTrajectory {
  */
 export function analyzeRfResponse(
     rf: RFEntry,
-    seq: PulseqSequence,
+    seq: RfShapeSource,
     classifiedUse = rf.use,
     gradient: RfGradientContext | null = null,
 ): RFResponseAnalysis {
@@ -155,7 +156,7 @@ export function analyzeRfResponse(
 }
 
 /** Carrier-frame complex RF-area equivalent, retained as diagnostic metadata. */
-export function estimateRfCarrierAreaDeg(rf: RFEntry, seq: PulseqSequence): number {
+export function estimateRfCarrierAreaDeg(rf: RFEntry, seq: RfShapeSource): number {
     const shapes = rfShapeArrays(rf, seq);
     if (!shapes) return 0;
     let realArea = 0;
@@ -170,7 +171,7 @@ export function estimateRfCarrierAreaDeg(rf: RFEntry, seq: PulseqSequence): numb
     return DEG_PER_CYCLE * Math.hypot(realArea, imaginaryArea);
 }
 
-function rfSampleCount(rf: RFEntry, seq: PulseqSequence): number {
+function rfSampleCount(rf: RFEntry, seq: RfShapeSource): number {
     const shapes = rfShapeArrays(rf, seq);
     return shapes ? rasterCellCount(shapes) : 0;
 }
@@ -180,7 +181,7 @@ function rfSampleCount(rf: RFEntry, seq: PulseqSequence): number {
  * their samples, time-shaped pulses are resampled from their breakpoints. Each
  * sample is evaluated at its cell centre.
  */
-function buildComplexRfSamples(rf: RFEntry, seq: PulseqSequence): ComplexRfSamples {
+function buildComplexRfSamples(rf: RFEntry, seq: RfShapeSource): ComplexRfSamples {
     const raster = seq.rasterTimes.rfRaster;
     const shapes = rfShapeArrays(rf, seq);
     if (!shapes) return emptySamples(raster);

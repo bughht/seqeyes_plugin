@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { parseSequenceText } from '../../src/pulseq/reader';
 import { decodeAllBlocks, getTotalDuration } from '../../src/pulseq/decoder';
 import { calculateKspace } from '../../src/pulseq/kspace';
+import { INTERACTIVE_COMPUTE_LIMITS } from '../../src/pulseq/computeBudget';
 import { detectSequenceTiming } from '../../src/pulseq/trdetect';
 
 const fixtureDir = join(__dirname, '..', 'seq');
@@ -130,7 +131,7 @@ describe('Pulseq fast fixture gates', () => {
 
   it.each(fixtureFiles)('parses and decodes %s', (fixtureName) => {
     const seq = parseSequenceText(readSeqFixture(fixtureName));
-    const decoded = decodeAllBlocks(seq);
+    const decoded = decodeAllBlocks(seq, { skipRfResponse: true });
     const timing = detectSequenceTiming(seq);
     const totalDuration = getTotalDuration(seq);
 
@@ -144,9 +145,19 @@ describe('Pulseq fast fixture gates', () => {
 
   it.each(fixtureFiles)('computes ADC k-space for %s', (fixtureName) => {
     const seq = parseSequenceText(readSeqFixture(fixtureName));
-    const decoded = decodeAllBlocks(seq);
+    const decoded = decodeAllBlocks(seq, { skipRfResponse: true });
     const totalDuration = getTotalDuration(seq);
-    const kspace = calculateKspace(decoded, seq.rasterTimes.gradientRaster, totalDuration);
+    // Local fixtures may span hours. Exercise the safety cap and still verify
+    // ADC coordinates on the first acquisition without retaining a huge grid.
+    const raster = seq.rasterTimes.gradientRaster;
+    const maxGridPoints = INTERACTIVE_COMPUTE_LIMITS.kspaceRasterSamples;
+    const oversized = totalDuration / raster > maxGridPoints;
+    if (oversized) expect(calculateKspace(decoded, raster, totalDuration, 0, { maxGridPoints })).toBeNull();
+    const firstAdc = decoded.findIndex(block => block.adc);
+    const kspace = oversized
+      ? calculateKspace(decoded.slice(0, firstAdc + 1), raster,
+          decoded[firstAdc].startTime + decoded[firstAdc].duration, 0, { maxGridPoints })
+      : calculateKspace(decoded, raster, totalDuration);
 
     expect(kspace).not.toBeNull();
     expect(kspace!.ktraj).toHaveLength(3);

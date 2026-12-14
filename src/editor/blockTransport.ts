@@ -20,8 +20,8 @@
  * amplitudes are Float32, the precision the k-space ADC transfer already ships.
  */
 
-import { INTERACTIVE_COMPUTE_LIMITS } from '../pulseq/computeBudget';
-import { createSequenceDecodeContext, decodeBlockRange } from '../pulseq/decoder';
+import { INTERACTIVE_COMPUTE_LIMITS, rfResponseKey } from '../pulseq/computeBudget';
+import { createDisplayDecodeContext, decodeBlockRange, UNANALYZED_RF_RESPONSE, type SequenceDecodeContext } from '../pulseq/decoder';
 import { clipIndexRange, reduceM4Range, reduceUniformRange } from '../pulseq/displayDownsampling';
 import type { DecodedBlock, DecodedGradWaveform, DecodedRFWaveform, PulseqSequence } from '../pulseq/types';
 
@@ -230,7 +230,7 @@ export function packBlocks(blocks: DecodedBlock[]): PackedBlocks {
  * waveform. The fixed cap is chosen from the parsed event references, so the
  * destination allocation has a deterministic upper bound before decoding.
  */
-export function packSequenceBlocks(seq: PulseqSequence, batchSize = 512): PackedBlocks {
+export function packSequenceBlocks(seq: PulseqSequence, batchSize = 512, context = createDisplayDecodeContext(seq)): PackedBlocks {
     const budget = INTERACTIVE_COMPUTE_LIMITS.displayTransportSamples;
     const seriesCount = countSequenceWaveformSeries(seq);
     const cap = seriesCount > 0
@@ -240,7 +240,6 @@ export function packSequenceBlocks(seq: PulseqSequence, batchSize = 512): Packed
     const times = new Float64Array(capacity);
     const values = new Float32Array(capacity);
     const envelope = new Array<object>(seq.blocks.length);
-    const context = createSequenceDecodeContext(seq);
     let cursor = 0;
 
     for (let start = 0; start < seq.blocks.length; start += batchSize) {
@@ -255,6 +254,11 @@ export function packSequenceBlocks(seq: PulseqSequence, batchSize = 512): Packed
         for (let index = 0; index < packed.blocks.length; index++) {
             const block = packed.blocks[index] as Record<string, unknown>;
             shiftBlockOffsets(block, cursor);
+            if (context.skipRfResponse && block.rf) {
+                const rf = block.rf as Record<string, unknown>;
+                rf.key = rfResponseKey(seq.blocks[start + index]);
+                rf.index = start + index;
+            }
             envelope[start + index] = block;
         }
         cursor += packed.sampleCount;
@@ -266,10 +270,11 @@ export function packSequenceBlocks(seq: PulseqSequence, batchSize = 512): Packed
         sampleValues: values.buffer.slice(0, cursor * Float32Array.BYTES_PER_ELEMENT),
         sampleCount: cursor,
         pointsPerWaveform: cap,
-        notice: cap < MAX_DISPLAY_PTS
+        notice: [cap < MAX_DISPLAY_PTS
             ? `Large sequence: waveform detail was reduced to ${cap} points per event `
               + `(normally ${MAX_DISPLAY_PTS}) to stay inside the display transfer budget.`
-            : null,
+            : '', context.skipRfResponse ? 'RF responses are calculated on demand. Hover over an RF event to inspect it.' : '']
+            .filter(Boolean).join(' ') || null,
     };
 }
 
@@ -289,7 +294,7 @@ export function packSequenceBlockRange(
     seq: PulseqSequence,
     startBlock: number,
     endBlock: number,
-    context = createSequenceDecodeContext(seq),
+    context: SequenceDecodeContext = createDisplayDecodeContext(seq),
     requestedCap = MAX_DISPLAY_PTS,
     sampleLimit = WINDOW_DETAIL_SAMPLE_LIMIT,
     window: DetailWindow | null = null,
@@ -487,12 +492,6 @@ function packRf(
     phase: PairRef,
 ): Record<string, unknown> {
     const metrics = waveformMagnitudeMetrics(rf.timePoints, rf.magnitude);
-    const position = rf.response.domain === 'position';
-    const responseBands = rf.response.bands.map(band => {
-        const packed = [band.frequencyOffsetHz, band.spectralAreaDeg, band.polarFlipDeg, band.mz];
-        if (position) packed.push(band.positionM ?? NaN);
-        return packed;
-    });
     const packed: Record<string, unknown> = {
         s: rf.startTime, d: rf.duration,
         // Absolute effective centre, the point TE and TR are measured from.
@@ -504,22 +503,33 @@ function packRf(
         ar: metrics.area,
         bp: metrics.blockPulse,
         a: rf.amplitude,
-        a0: rf.response.carrierAreaDeg,
-        rb: responseBands,
-        rs: rf.response.spectrumAnalyzed ? 1 : 0,
-        rl: rf.response.limited ? 1 : 0,
+        ...packRfResponse(rf.response),
         fo: rf.freqOffset, po: rf.phaseOffset,
         u: rf.use || 'u',   // 'e'=excitation, 'r'=refocusing, 'i'=inversion, 's'=saturation, 'u'=undefined
+    };
+    if (magnitude.r) packed.r = 1;
+    return packed;
+}
+
+export function packRfResponse(response: DecodedRFWaveform['response']): Record<string, unknown> {
+    if (response === UNANALYZED_RF_RESPONSE) return { deferred: true };
+    const position = response.domain === 'position';
+    const packed: Record<string, unknown> = {
+        a0: response.carrierAreaDeg, rs: Number(response.spectrumAnalyzed), rl: Number(response.limited),
+        rb: response.bands.map(band => {
+            const row = [band.frequencyOffsetHz, band.spectralAreaDeg, band.polarFlipDeg, band.mz];
+            if (position) row.push(band.positionM ?? NaN);
+            return row;
+        }),
     };
     // Bands resolved along the gradient ('p', positions along `rx`) or under a
     // gradient the analysis cannot represent ('u'); absent for a static offset.
     if (position) {
         packed.rd = 'p';
-        packed.rx = rf.response.axis ?? 's';
-    } else if (rf.response.domain === 'unmodelled') {
+        packed.rx = response.axis ?? 's';
+    } else if (response.domain === 'unmodelled') {
         packed.rd = 'u';
     }
-    if (magnitude.r) packed.r = 1;
     return packed;
 }
 

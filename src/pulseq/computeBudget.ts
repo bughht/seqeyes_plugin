@@ -1,5 +1,6 @@
 import { classifyRfUses } from './rfClassification';
-import type { DecodedBlock, PulseqSequence } from './types';
+import { rasterCellCount, rfShapeArrays } from './rfWaveform';
+import type { BlockEntry, DecodedBlock, PulseqSequence } from './types';
 
 /**
  * Interactive limits protect the UI/extension process from native-raster
@@ -7,10 +8,15 @@ import type { DecodedBlock, PulseqSequence } from './types';
  * does not use these limits because it runs an explicitly requested calculation.
  */
 export const INTERACTIVE_COMPUTE_LIMITS = Object.freeze({
+    rfResponseCells: 2_000_000,
+    rfResponseEvents: 2_000,
     kspaceRasterSamples: 12_000_000,
     kspaceAdcSamples: 8_000_000,
     kspaceGridCandidates: 18_000_000,
     derivedRasterSamples: 2_000_000,
+    // A coarse PNS plot still filters every raster sample on the host thread.
+    // Bound that work separately from the number of points sent to the plot.
+    pnsOverviewRasterSamples: 12_000_000,
     /**
      * Ceiling on the display samples one sequence load may carry to the VS Code
      * webview, counted as (time, amplitude) pairs across every RF and gradient
@@ -35,6 +41,34 @@ export const INTERACTIVE_COMPUTE_LIMITS = Object.freeze({
 
 /** K-space at or above this estimate requires an explicit dangerous override. */
 export const KSPACE_CONFIRMATION_MEMORY_BYTES = 1024 ** 3;
+
+export function pnsNeedsWindow(totalDurationSec: number, gradientRaster: number): boolean {
+    return gradientRaster > 0 &&
+        totalDurationSec > INTERACTIVE_COMPUTE_LIMITS.pnsOverviewRasterSamples * gradientRaster;
+}
+
+export function rfResponseKey(block: BlockEntry): string {
+    return [block.rfId, block.gxId, block.gyId, block.gzId].join(':');
+}
+
+/** Count only cache misses. Stop as soon as the interactive limit is crossed. */
+export function deferRfResponses(seq: PulseqSequence): boolean {
+    const keys = new Set<string>();
+    let cells = 0;
+    for (const block of seq.blocks) {
+        if (!block.rfId) continue;
+        const rf = seq.rfs.get(block.rfId);
+        if (!rf) continue;
+        const key = rfResponseKey(block);
+        if (keys.has(key)) continue;
+        keys.add(key);
+        const shapes = rfShapeArrays(rf, seq);
+        if (shapes) cells += rasterCellCount(shapes);
+        if (cells > INTERACTIVE_COMPUTE_LIMITS.rfResponseCells ||
+            keys.size > INTERACTIVE_COMPUTE_LIMITS.rfResponseEvents) return true;
+    }
+    return false;
+}
 
 export interface KspaceCostEstimate {
     rasterSamples: number;

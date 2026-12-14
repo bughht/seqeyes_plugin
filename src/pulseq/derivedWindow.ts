@@ -1,5 +1,6 @@
 import type { DecodedBlock } from './types';
-import type { PnsHardware } from './pns';
+import { calculatePns, type PnsHardware } from './pns';
+import { INTERACTIVE_COMPUTE_LIMITS } from './computeBudget';
 
 export interface DerivedBlockWindow {
     blocks: DecodedBlock[];
@@ -31,7 +32,7 @@ export function selectM1WindowBlocks(
 }
 
 export function selectPnsWindowBlocks(
-    blocks: DecodedBlock[],
+    source: DecodedBlock[] | ((startSec: number, endSec: number) => DecodedBlock[]),
     startSec: number,
     endSec: number,
     hardware: PnsHardware,
@@ -44,12 +45,23 @@ export function selectPnsWindowBlocks(
         hardware.z.tau1Ms, hardware.z.tau2Ms, hardware.z.tau3Ms,
     );
     const calculationStartSec = Math.max(0, displayStartSec - longestTauMs * 4 / 1000);
+    // Include the filter history before resolving the indexed block range.
+    const blocks = typeof source === 'function' ? source(calculationStartSec, displayEndSec) : source;
     return {
         blocks: overlappingBlocks(blocks, calculationStartSec, displayEndSec),
         calculationStartSec,
         displayStartSec,
         displayEndSec,
     };
+}
+
+/** Keep the budget and the raster endpoints identical in both viewers. */
+export function calculatePnsWindow(window: DerivedBlockWindow, raster: number, hardware: PnsHardware) {
+    const span = window.displayEndSec - window.calculationStartSec;
+    if (!(raster > 0) || !(span > 0) || Math.ceil(span / raster) + 1 > INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples) {
+        throw new Error('The requested PNS detail window is too large. Zoom in further.');
+    }
+    return calculatePns(window.blocks, raster, hardware, undefined, window);
 }
 
 function overlappingBlocks(blocks: DecodedBlock[], startSec: number, endSec: number): DecodedBlock[] {

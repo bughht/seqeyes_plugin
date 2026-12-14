@@ -82,7 +82,7 @@ export function exportKspaceArtifactsFromSequence(
     sequenceName: string,
     options: KspaceExportOptions = {},
 ): KspaceExportArtifacts {
-    const decoded = decodeAllBlocks(seq);
+    const decoded = decodeAllBlocks(seq, { skipRfResponse: true });
     const totalDuration = getTotalDuration(seq);
     const gradientSupport = options.gradientSupport ?? 'all';
     const kspace = calculateKspace(

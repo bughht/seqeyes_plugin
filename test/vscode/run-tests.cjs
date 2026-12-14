@@ -15,6 +15,8 @@ async function main() {
 
   copyFixture(repoRoot, workspacePath, 'test/seqeyes_demo_seq_files/writeEpi.seq', 'writeEpi.seq');
   copyFixture(repoRoot, workspacePath, 'test/seq/spiral_inout.seq', 'spiral_inout.seq');
+  const cest = 'test/seq/free_breathing_sse_cest.seq';
+  if (fs.existsSync(path.join(repoRoot, cest))) copyFixture(repoRoot, workspacePath, cest, 'cest.seq');
   copyFixture(repoRoot, workspacePath, 'test/pulseq/binary/gre.bseq', 'gre.bseq');
   copyFixture(repoRoot, workspacePath, 'test/asc/synthetic_combined.asc', 'combined.asc');
   copyFixture(repoRoot, workspacePath, 'test/asc/synthetic_acoustic_only.asc', 'acoustic_only.asc');

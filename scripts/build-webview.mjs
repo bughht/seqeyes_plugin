@@ -37,6 +37,7 @@ const files = [
     'wheel-zoom.js',
     // Before state.js, which restores the remembered row order while loading.
     'channel-order.js',
+    'minimap.js',
     'state.js',
     'derived-series.js',
     'drawing.js',
@@ -59,8 +60,14 @@ const parts = files.map(f => {
     return `/* ══ ${f} ══ */\n${content}`;
 });
 
+// Embed the worker so standalone files and inline Python viewers need no extra URL.
+const rfWorker = esbuild.buildSync({
+    entryPoints: [path.join(ROOT, 'web', 'rf-worker.ts')],
+    bundle: true, write: false, minify: true, target: 'es2020',
+}).outputFiles[0].text;
 const bundle = `/* SeqEyes WebView Bundle — auto-generated, do not edit */
 "use strict";
+var rfWorkerSource = ${JSON.stringify(rfWorker)};
 ${parts.join('\n\n')}
 `;
 

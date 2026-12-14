@@ -117,6 +117,7 @@ export function calculatePns(
     gradientRaster: number,
     hardware: PnsHardware,
     gammaHzPerT: number = GAMMA_HZ_PER_T,
+    window?: { calculationStartSec: number; displayEndSec: number },
 ): PnsResult {
     if (!hardware.valid) return invalidPns('PNS hardware is not initialized.');
     if (!blocks.length) return invalidPns('No sequence loaded.');
@@ -131,8 +132,10 @@ export function calculatePns(
     const nonEmpty = waves.filter(wave => wave.time.length > 0);
     if (!nonEmpty.length) return invalidPns('No gradient waveform available for PNS.');
 
-    const tFirst = Math.min(...nonEmpty.map(wave => wave.time[0]));
-    const tLast = Math.max(...nonEmpty.map(wave => wave.time[wave.time.length - 1]));
+    // A block overlapping the view may have hours of idle time. Retain the
+    // original interpolation knots but rasterize only the view and its history.
+    const tFirst = Math.max(window?.calculationStartSec ?? -Infinity, Math.min(...nonEmpty.map(wave => wave.time[0])));
+    const tLast = Math.min(window?.displayEndSec ?? Infinity, Math.max(...nonEmpty.map(wave => wave.time[wave.time.length - 1])));
     if (!Number.isFinite(tFirst) || !Number.isFinite(tLast) || tLast <= tFirst) {
         return invalidPns('No gradient waveform available for PNS.');
     }

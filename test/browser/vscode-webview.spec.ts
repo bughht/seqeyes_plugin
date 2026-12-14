@@ -17,6 +17,10 @@ import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
 import { packSequenceBlocks } from '../../src/editor/blockTransport';
+import { saturationTrain } from '../pulseq/cestFixture';
+import { expectTimedOverview, sparseOverviewSequence } from './minimap';
+import { analyzeRfDetail } from '../../src/editor/rfDetail';
+import { createDisplayDecodeContext, rfResponseInput } from '../../src/pulseq/decoder';
 import { buildWaveformDetailReply, waveformDetailMessage } from '../../src/editor/waveformDetailReply';
 import { serializeKSpace } from '../../src/editor/kspaceTransport';
 import { serializeGradientSound, serializeSpectrogram } from '../../src/editor/spectrogramTransport';
@@ -100,6 +104,28 @@ async function post(page: Page, message: Record<string, unknown>, buffers: Recor
 
 const posted = (page: Page) => page.evaluate(() => (window as unknown as { __posted: Record<string, unknown>[] }).__posted);
 const canvasShot = (page: Page) => page.locator('#mc').screenshot();
+
+test('requests deferred saturation response once and ignores stale replies', async ({ page }) => {
+  const seq = parseSequenceText(saturationTrain());
+  const context = createDisplayDecodeContext(seq);
+  await openWebview(page);
+  await postExtensionMessage(page, {
+    type: 'sequenceData', sequenceGeneration: 2, ...packSequenceBlocks(seq, 512, context),
+    totalDuration: getTotalDuration(seq), timing: { trTimeSec: 0.05 },
+  });
+  const box = (await page.locator('#mc').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+  const requests = async () => (await posted(page)).filter(m => m.command === 'requestRfResponse');
+  await expect.poll(requests).toHaveLength(1);
+  const [request] = await requests();
+  expect(request).toMatchObject({ index: 1, sequenceGeneration: 2 });
+  const reply = { type: 'rfResponse', key: request.key, response: analyzeRfDetail(rfResponseInput(context, 1)) };
+  await post(page, { ...reply, sequenceGeneration: 1 });
+  await expect(page.locator('#tt')).toContainText('Analyzing RF');
+  await post(page, { ...reply, sequenceGeneration: 2 });
+  await expect(page.locator('#tt')).toContainText('θz');
+  expect(await requests()).toHaveLength(1);
+});
 
 test('consumes exact detail and a band over the extension message contract', async ({ page }) => {
   const failures: string[] = [];
@@ -789,6 +815,16 @@ test('reports a slice-selective pulse by its slice position', async ({ page }) =
  */
 test.describe('minimap block cache', () => {
   test.use({ deviceScaleFactor: 2 });
+
+  test('keeps sparse events in long sequences aligned with their channels', async ({ page }) => {
+    const seq = parseSequenceText(sparseOverviewSequence());
+    await openWebview(page);
+    await postExtensionMessage(page, {
+      type: 'sequenceData', sequenceGeneration: 1, ...packSequenceBlocks(seq),
+      totalDuration: getTotalDuration(seq), timing: detectSequenceTiming(seq),
+    });
+    await expectTimedOverview(page);
+  });
 
   test('places RF blocks at their true times on a high-DPI display', async ({ page }) => {
     const failures: string[] = [];

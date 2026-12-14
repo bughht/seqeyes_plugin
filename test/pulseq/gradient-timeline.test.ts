@@ -115,7 +115,7 @@ const fixtures = fixtureDirs.flatMap(dir => readdirSync(dir)
 
 function load(path: string) {
     const seq = parseSequenceBytes(new Uint8Array(readFileSync(path)), path);
-    return { seq, blocks: decodeAllBlocks(seq), total: getTotalDuration(seq) };
+    return { seq, blocks: decodeAllBlocks(seq, { skipRfResponse: true }), total: getTotalDuration(seq) };
 }
 
 function sorted(values: Float64Array): Float64Array {

@@ -367,7 +367,7 @@ function scheduleViewerDraw(includeMinimap){
 /* Timing & minimap state */
 var seqTiming=null,blockPos=[];
 var mmCanvas=document.getElementById('mmc'),mmCtx=mmCanvas.getContext('2d');
-var mmCache=null,mmCacheW=0,mmCacheDpr=0,mmDrag=false;
+var mmCache=null,mmDrag=false;
 var currentSequence=null,currentSequenceBytes=null,currentSequenceName='',exportBusy=false;
 var MAX_URL_SEQ_BYTES=100*1024*1024;
 var URL_FETCH_TIMEOUT_MS=20000;
@@ -538,7 +538,7 @@ function computeGlobalMax(){
     if(b.gy&&b.gy.ty!=='none'&&Math.abs(b.gy.a||0)>gMax[3])gMax[3]=Math.abs(b.gy.a);
     if(b.gz&&b.gz.ty!=='none'&&Math.abs(b.gz.a||0)>gMax[4])gMax[4]=Math.abs(b.gz.a);
   }
-  if(pnsData)gMax[7]=Math.max(gMax[7],pnsData.x.maxAbs,pnsData.y.maxAbs,pnsData.z.maxAbs,pnsData.n.maxAbs);
+  if(pnsData)gMax[7]=pnsPlotMax(pnsData,pnsWindowData);
   if(m1Data){gMax[8]=Math.max(gMax[8],m1Data.x.maxAbs);gMax[9]=Math.max(gMax[9],m1Data.y.maxAbs);gMax[10]=Math.max(gMax[10],m1Data.z.maxAbs);}
   gMax[0]=Math.max(gMax[0],100);
 }
@@ -568,101 +568,14 @@ window.addEventListener('resize',rs);new ResizeObserver(rs).observe(cc);
 function fitToFirstTR(){
   if(!seqTiming||seqTiming.trTimeSec<=0){fit();return;}
   var w=mc.width/(window.devicePixelRatio||1);
-  var trDur=seqTiming.trTimeSec;
-  sc=(w-M.l-M.r)/(trDur*1.2);ox=Math.max(0,-trDur*0.1);
+  var view=initialRfView(BL,seqTiming.trTimeSec);
+  sc=(w-M.l-M.r)/view.duration;ox=view.start;
   clampView();
 }
 
-function parseHexRGB(c){
-  if(!c||c[0]!=='#')return[128,128,128];
-  var h=c.substring(1);if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
-  return[parseInt(h.substring(0,2),16),parseInt(h.substring(2,4),16),parseInt(h.substring(4,6),16)];
-}
-
-function fillBand(d,W,x0,x1,y0,y1,r,g,b,a){
-  for(var y=y0;y<y1;y++){for(var x=x0;x<x1;x++){
-    var i=(y*W+x)*4,srcA=a/255,dstA=d[i+3]/255,outA=srcA+dstA*(1-srcA);
-    if(outA<0.001)continue;
-    d[i]=(r*srcA+d[i]*dstA*(1-srcA))/outA;
-    d[i+1]=(g*srcA+d[i+1]*dstA*(1-srcA))/outA;
-    d[i+2]=(b*srcA+d[i+2]*dstA*(1-srcA))/outA;
-    d[i+3]=Math.round(outA*255);
-  }}
-}
-
-function buildMinimapCache(){
-  mmCache=null;if(!TD||TD<=0||!BL.length)return;
-  var dpr=window.devicePixelRatio||1,W=mmCanvas.width,H=mmCanvas.height;
-  if(W<=0||H<=0)return;
-  var s=getComputedStyle(document.body),cssW=W/dpr,scM=cssW/TD;
-  var rfRGB=parseHexRGB(s.getPropertyValue('--rf').trim());
-  var gxRGB=parseHexRGB(s.getPropertyValue('--gx').trim());
-  var gyRGB=parseHexRGB(s.getPropertyValue('--gy').trim());
-  var gzRGB=parseHexRGB(s.getPropertyValue('--gz').trim());
-  var adcRGB=parseHexRGB(s.getPropertyValue('--adc').trim());
-  var bgRGB=parseHexRGB(s.getPropertyValue('--trbg').trim());
-  var rfY0=0,rfY1=5*dpr,gY0=5*dpr,gH=2*dpr,aY0=11*dpr,aY1=H;
-  var pw=Math.max(1,Math.ceil(cssW));
-  var rfCnt=new Uint8Array(pw),adcCnt=new Uint8Array(pw);
-  var gxCnt=new Uint8Array(pw),gyCnt=new Uint8Array(pw),gzCnt=new Uint8Array(pw);
-  var stride=BL.length>20000?Math.floor(BL.length/15000):1;
-  for(var i=0;i<BL.length;i+=stride){
-    var b=BL[i],px0=Math.floor(b.s*scM),px1=Math.ceil((b.s+b.d)*scM);
-    if(px0>=pw)continue;px0=Math.max(0,px0);px1=Math.min(pw,px1);
-    if(b.rf)for(var p=px0;p<px1;p++){if(rfCnt[p]<255)rfCnt[p]++;}
-    if(b.gx&&b.gx.ty!=='none')for(var p=px0;p<px1;p++){if(gxCnt[p]<255)gxCnt[p]++;}
-    if(b.gy&&b.gy.ty!=='none')for(var p=px0;p<px1;p++){if(gyCnt[p]<255)gyCnt[p]++;}
-    if(b.gz&&b.gz.ty!=='none')for(var p=px0;p<px1;p++){if(gzCnt[p]<255)gzCnt[p]++;}
-    if(b.adc)for(var p=px0;p<px1;p++){if(adcCnt[p]<255)adcCnt[p]++;}
-  }
-  var imgData=new ImageData(W,H),d=imgData.data;
-  for(var y=0;y<H;y++){for(var x=0;x<W;x++){var idx=(y*W+x)*4;d[idx]=bgRGB[0];d[idx+1]=bgRGB[1];d[idx+2]=bgRGB[2];d[idx+3]=255;}}
-  for(var px=0;px<pw;px++){
-    var x0=Math.floor(px*dpr),x1=Math.floor((px+1)*dpr);if(x1<=x0)x1=x0+1;
-    if(rfCnt[px]>0){var a=Math.min(140,rfCnt[px]*55);fillBand(d,W,x0,x1,rfY0,rfY1,rfRGB[0],rfRGB[1],rfRGB[2],a);}
-    if(gxCnt[px]>0){var a=Math.min(150,gxCnt[px]*60);fillBand(d,W,x0,x1,gY0,gY0+gH,gxRGB[0],gxRGB[1],gxRGB[2],a);}
-    if(gyCnt[px]>0){var a=Math.min(150,gyCnt[px]*60);fillBand(d,W,x0,x1,gY0+gH,gY0+2*gH,gyRGB[0],gyRGB[1],gyRGB[2],a);}
-    if(gzCnt[px]>0){var a=Math.min(150,gzCnt[px]*60);fillBand(d,W,x0,x1,gY0+2*gH,gY0+3*gH,gzRGB[0],gzRGB[1],gzRGB[2],a);}
-    if(adcCnt[px]>0){var a=Math.min(130,adcCnt[px]*50);fillBand(d,W,x0,x1,aY0,aY1,adcRGB[0],adcRGB[1],adcRGB[2],a);}
-  }
-  var oc=document.createElement('canvas');oc.width=W;oc.height=H;
-  oc.getContext('2d').putImageData(imgData,0,0);
-  mmCache=oc;mmCacheW=W;mmCacheDpr=dpr;
-}
-
 function drawMinimap(){
-  var dpr=window.devicePixelRatio||1,W=mmCanvas.width/dpr,H=mmCanvas.height/dpr;
-  mmCtx.globalAlpha=1;mmCtx.clearRect(0,0,W,H);if(!TD||TD<=0)return;
-  var s=getComputedStyle(document.body);
-  if(!mmCache||mmCacheW!==mmCanvas.width||mmCacheDpr!==dpr)buildMinimapCache();
-  // Destination size in CSS pixels: the cache is device-resolution and this
-  // context is scaled by dpr, so omitting it draws the cache dpr times too wide.
-  if(mmCache){mmCtx.drawImage(mmCache,0,0,W,H);}else{mmCtx.fillStyle=s.getPropertyValue('--trbg').trim();mmCtx.fillRect(0,0,W,H);}
-  if(!BL.length)return;var scM=W/TD;
-  if(seqTiming&&seqTiming.trTimeSec>0&&seqTiming.trCount>1){
-    mmCtx.strokeStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.10;mmCtx.lineWidth=0.4;mmCtx.beginPath();
-    for(var tr=0;tr<=seqTiming.trCount;tr++){var tx=tr*seqTiming.trTimeSec*scM;if(tx<=W){mmCtx.moveTo(tx,0);mmCtx.lineTo(tx,H);}}
-    mmCtx.stroke();mmCtx.globalAlpha=1;
-  }
-  var mcW=mc.width/dpr,vx0=ox*scM,vx1=(ox+(mcW-M.l-M.r)/sc)*scM;
-  vx0=Math.max(0,vx0);vx1=Math.min(W,vx1);var vw=Math.max(2,vx1-vx0);
-  mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.18;mmCtx.fillRect(vx0,0,vw,H);
-  mmCtx.globalAlpha=0.45;mmCtx.fillStyle=s.getPropertyValue('--adc').trim();
-  if(vx0>0.5)mmCtx.fillRect(vx0,0,1,H);
-  if(vx1<W-0.5)mmCtx.fillRect(vx1-1,0,1,H);
-  mmCtx.globalAlpha=1;
-  var info='';if(seqTiming){
-    if(seqTiming.trTimeSec>0)info+='TR='+fmtDur2(seqTiming.trTimeSec)+(seqTiming.hasExplicitTR?'':'~')+'  ';
-    if(seqTiming.teTimeSec>0)info+='TE='+fmtDur2(seqTiming.teTimeSec)+'  ';
-    if(seqTiming.trCount>1)info+=seqTiming.trCount+' TRs';
-  }
-  if(info){mmCtx.fillStyle='rgba(0,0,0,0.35)';mmCtx.font='9px monospace';mmCtx.textAlign='left';mmCtx.fillText(info,5,H-3);
-    mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.9;mmCtx.fillText(info,4,H-4);mmCtx.globalAlpha=1;}
+  mmCache=SeqEyesMinimap.draw(mmCtx,mmCache,BL,TD,seqTiming,ox,visibleDuration());
 }
-
-function fmtDur2(s){if(s>=1)return s.toFixed(2)+'s';if(s>=0.001)return(s*1e3).toFixed(1)+'ms';return(s*1e6).toFixed(0)+'\u00b5s';}
-
-/* ── Helpers ──────────────────────────────────────────────────────────── */
 function fit(){var w=mc.width/(window.devicePixelRatio||1);sc=(w-M.l-M.r)/(TD||1e-3);ox=0;clampView();draw();drawKs();drawMinimap();}
 function nice(r){var ms=[1,2,5,10,20,50,100,200,500,1000,2000,5000,10000,20000,50000];
   for(var i=0;i<ms.length;i++){var b=Math.pow(10,Math.floor(Math.log10(r)));if(ms[i]*b>=r)return ms[i]*b}return 1000*Math.pow(10,Math.floor(Math.log10(r)))}
@@ -785,7 +698,7 @@ function applyKspaceResult(ks){
   if(typeof SeqEyesPanel!=='undefined'&&SeqEyesPanel.refreshKspace)SeqEyesPanel.refreshKspace();
 }
 function ensureDecodedBlocks(){
-  if(!decodedBlocks&&currentSequence)decodedBlocks=Pulseq.decodeAllBlocks(currentSequence);
+  if(!decodedBlocks&&currentSequence)decodedBlocks=Pulseq.decodeAllBlocks(currentSequence,{skipRfResponse:true});
   return decodedBlocks||[];
 }
 function requestDangerousKspaceCalculation(){
@@ -841,11 +754,15 @@ function loadSequenceSource(sourceBytes,fileName,parseSource){
     seqTiming=timing;
 
     showProgress('decode',15,'Preparing blocks in bounded batches...');
-    var packed=Pulseq.packSequenceBlocks(seq);
+    var displayContext=Pulseq.createDisplayDecodeContext(seq);
+    var packed=Pulseq.packSequenceBlocks(seq,512,displayContext);
     resetWaveformDetail();SeqEyesMarkers.reset();
     BL=unpackSequenceBlocks(packed.blocks,packed.sampleTimes,packed.sampleValues,packed.sampleCount);
     decodedBlocks=null;
-    decodeContext=Pulseq.createSequenceDecodeContext(seq);
+    decodeContext=displayContext;
+    clearTimeout(pnsWindowTimer);
+    setViewerNotice('pnsCoarse',null);setViewerNotice('pnsDetail',null);
+    resetRfDetails(null,decodeContext);
     TD=Pulseq.getTotalDuration(seq);
     GR=seq.rasterTimes.gradientRaster;RR=seq.rasterTimes.rfRaster;AR=seq.rasterTimes.adcRaster;BR=seq.rasterTimes.blockDurationRaster;
     derivedDetailMaxViewSec=Pulseq.derivedDetailViewLimitSec(GR,timing.trTimeSec);
@@ -876,7 +793,6 @@ function loadSequenceSource(sourceBytes,fileName,parseSource){
         kspaceMemoryEstimate+' (host-dependent).');
     }
 
-    showProgress('done',100,'Ready');
     computeGlobalMax();
     mmCache=null;
     if(seqTiming&&seqTiming.trTimeSec>0){fitToFirstTR();}else{fit();}
@@ -894,11 +810,12 @@ function loadSequenceSource(sourceBytes,fileName,parseSource){
        "ASC: …" while the PNS row stayed unavailable. */
     if(pnsHardware){pnsBusy=true;if(pnsBtn)pnsBtn.disabled=true;calculatePnsWithFallback();}
     SeqEyesPanel.onSequenceLoaded();
+    showProgress('done',100,'Ready',true);
     requestAnimationFrame(function(){refreshLayout();draw();drawKs();drawMinimap();});
     return true;
   }catch(err){
+    showProgress('done',100,'Load failed',true);
     alert('Error loading sequence: '+(err.message||String(err)));
-    showProgress('done',100,'Ready');
     setExportButtonEnabled(hadSequence);
     return false;
   }
@@ -920,12 +837,17 @@ window._seqeyesLoadFile = function(source, fileName) {
   else{loadSequenceText(source,fileName);}
 };
 
-function showProgress(phase,percent,text){
+var progressHideTimer=0;
+function showProgress(phase,percent,text,dismissNow){
+  clearTimeout(progressHideTimer);
   var o=document.getElementById('poverlay'),f=document.getElementById('pfill2'),
       t=document.getElementById('ptext'),p=document.getElementById('ppct');
   if(phase==='start'){o.style.display='flex';f.style.width='0%';t.textContent=text||'';p.textContent='0%';}
   else if(phase==='done'){f.style.width='100%';p.textContent='100%';t.textContent=text||'Ready';
-    setTimeout(function(){o.style.display='none';},500);}
+    // Sequence loading is complete. Other operations keep the completion
+    // message during their panel transition (e.g. the K-space pane opening).
+    if(dismissNow)o.style.display='none';
+    else progressHideTimer=setTimeout(function(){o.style.display='none';},500);}
   else{f.style.width=(percent||0)+'%';p.textContent=(percent||0)+'%';t.textContent=text||'';}
 }
 
@@ -1080,9 +1002,23 @@ function showPnsResult(result){
 }
 
 function calculatePnsWithFallback(){
+  clearTimeout(pnsWindowTimer);
+  pnsWindowData=null;pnsWindowPending=null;
+  setViewerNotice('pnsDetail',null);setViewerNotice('pnsThreshold',null);
+  // Check duration before decoding the whole file. The coarse filter still
+  // visits the entire gradient raster, even for a remembered ASC profile.
+  if(Pulseq.pnsNeedsWindow(TD,GR)){
+    pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
+    pnsData={windowOnly:true,coarse:true};chVis[7]=true;
+    setViewerNotice('pns',null);
+    gMax[7]=100;buildLegend();draw();
+    return;
+  }
+  var sequence=currentSequence,hardware=pnsHardware;
   var coarse=derivedNeedsCoarseFallback();
   if(coarse)setViewerNotice('pns','Large sequence: calculating a bounded full-sequence PNS envelope...');
   setTimeout(function(){
+    if(currentSequence!==sequence||hardware!==pnsHardware)return;
     var blocks=ensureDecodedBlocks();
     try{showPnsResult(coarse?Pulseq.calculatePnsCoarse(blocks,GR,pnsHardware):Pulseq.calculatePns(blocks,GR,pnsHardware));}
     catch(err){
@@ -1208,16 +1144,15 @@ function m1SeriesForView(vs,ve){
 }
 
 function schedulePnsWindow(vs,ve){
-  if(!chVis[7]||!pnsHardware||!shouldCalculateDetailedWindow(pnsData,vs,ve)||derivedWindowCovers(pnsWindowData,vs,ve)||pnsWindowPending)return;
+  if(!chVis[7]||!pnsHardware||!shouldCalculateDetailedWindow(pnsData,vs,ve)||derivedWindowCovers(pnsWindowData,vs,ve)||derivedWindowCovers(pnsWindowPending,vs,ve))return;
   clearTimeout(pnsWindowTimer);
-  var duration=Math.max(ve-vs,GR),pad=Math.max(duration*.5,seqTiming.trTimeSec),start=Math.max(0,vs-pad),end=Math.min(TD||ve,ve+pad),source=pnsData;
+  var duration=Math.max(ve-vs,GR),pad=Math.min(Math.max(duration*.5,seqTiming.trTimeSec),GR*Pulseq.INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples/4),start=Math.max(0,vs-pad),end=Math.min(TD||ve,ve+pad),source=pnsData;
   pnsWindowPending={startSec:start,endSec:end};
   pnsWindowTimer=setTimeout(function(){
     var completed=false;
     try{
-      var selected=Pulseq.selectPnsWindowBlocks(ensureDecodedBlocks(),start,end,pnsHardware),estimate=Pulseq.estimateDerivedCost(selected.blocks,GR);
-      if(!selected.blocks.length||estimate.rasterSamples>Pulseq.INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples)throw new Error('detail window is still too large; zoom in further');
-      var result=Pulseq.calculatePns(selected.blocks,GR,pnsHardware);
+      var selected=Pulseq.selectPnsWindowBlocks(selectPanelWindowBlocks,start,end,pnsHardware);
+      var result=Pulseq.calculatePnsWindow(selected,GR,pnsHardware);
       if(!result.valid)throw new Error(result.error||'calculation failed');
       if(pnsData!==source)return;
       pnsWindowData={
@@ -1228,6 +1163,7 @@ function schedulePnsWindow(vs,ve){
         n:windowedM4Series(result.timeSec,result.pnsNorm,start,end,100,120000)
       };
       completed=true;
+      if(source.windowOnly)gMax[7]=pnsPlotMax(source,pnsWindowData);
       setViewerNotice('pnsDetail',null);
       setViewerNotice('pnsThreshold',result.ok?null:'PNS warning: predicted level reaches or exceeds 100% in the detailed view.');
     }catch(err){setViewerNotice('pnsDetail','PNS detail was not calculated: '+(err.message||String(err))+'.');}
@@ -1241,11 +1177,19 @@ function schedulePnsWindow(vs,ve){
 function pnsSeriesShown(vs,ve){
   if(!pnsData)return null;
   if(shouldCalculateDetailedWindow(pnsData,vs,ve)&&derivedWindowCovers(pnsWindowData,vs,ve))return pnsWindowData;
-  return pnsData;
+  return pnsData.windowOnly?null:pnsData;
 }
 
 function pnsSeriesForView(vs,ve){
   if(!pnsData)return null;
+  if(pnsData.windowOnly){
+    var detailed=shouldCalculateDetailedWindow(pnsData,vs,ve);
+    setViewerNotice('pnsCoarse',pnsWindowNotice(detailed));
+    if(detailed)schedulePnsWindow(vs,ve);
+    var shown=pnsSeriesShown(vs,ve);
+    if(!shown)setViewerNotice('pnsThreshold',null);
+    return shown;
+  }
   if(shouldCalculateDetailedWindow(pnsData,vs,ve)){
     schedulePnsWindow(vs,ve);
     if(derivedWindowCovers(pnsWindowData,vs,ve)){setViewerNotice('pnsCoarse','Large sequence: full sequence uses bounded PNS; the current view is detailed.');return pnsWindowData;}
@@ -1556,9 +1500,8 @@ if(window._SEQEYES_HOST==='python'){
 }else if(dropZone&&!disableExternalDrop){
   dropZone.addEventListener('dragover',function(e){e.preventDefault();this.classList.add('dragover');});
   dropZone.addEventListener('dragleave',function(){this.classList.remove('dragover');});
-  dropZone.addEventListener('drop',function(e){e.preventDefault();this.classList.remove('dragover');
-    if(e.dataTransfer.files&&e.dataTransfer.files[0])handleFile(e.dataTransfer.files[0]);
-  });
+  // The drop bubbles to the document handler, which reads the file once.
+  dropZone.addEventListener('drop',function(){this.classList.remove('dragover');});
   // Also allow dropping anywhere on the page
   document.addEventListener('dragover',function(e){e.preventDefault();});
   document.addEventListener('drop',function(e){e.preventDefault();
@@ -2316,7 +2259,8 @@ function placeTooltip(cx,cy){
 function showTooltipAt(cx,cy,ct){
   var ch=cH(),vc=visChannels(),vi2=Math.floor((cy-mc.getBoundingClientRect().top-M.t)/ch);
   if(vi2>=0&&vi2<vc.length){
-    var found=null;for(var i=0;i<BL.length;i++){if(ct>=BL[i].s&&ct<=BL[i].s+BL[i].d){found=BL[i];break}}
+    var found=findBlockAtTime(ct,BL);
+    trackRfTooltip(found,tt,function(){showTooltipAt(cx,cy,ct);});
     var lines=[],rows=[];
     if(found){
       var blockDt=Math.max(0,Math.min(found.d,ct-found.s));
@@ -2376,25 +2320,16 @@ mmCanvas.addEventListener('touchmove',function(e){
 mmCanvas.addEventListener('touchend',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 mmCanvas.addEventListener('touchcancel',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 
-function scrollMinimapToTouch(touch){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=touch.clientX-r.left,W=mmCanvas.width/dpr;
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=(mc.width/dpr-M.l-M.r)/sc;
-  var viewCenter=frac*TD;ox=viewCenter-vsWidth/2;
-  clampView();draw();drawKs();drawMinimap();
-}
+function scrollMinimapToTouch(touch){scrollMinimapToMouse(touch);}
 
-mmCanvas.addEventListener('wheel',function(e){e.preventDefault();
+mmCanvas.addEventListener('wheel',function(e){
+  e.preventDefault();
   var zf=wheelZoomFactor(e,WHEEL_ZOOM_NOTCH,WHEEL_ZOOM_MAX_STEP);
   if(zoomAtCenter(zf))scheduleViewerDraw(true);
 },{passive:false});
+
 function scrollMinimapToMouse(e){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=e.clientX-r.left,W=mmCanvas.width/dpr;
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=(mc.width/dpr-M.l-M.r)/sc;
-  var viewCenter=frac*TD;ox=viewCenter-vsWidth/2;
+  ox=SeqEyesMinimap.offsetAt(mmCanvas,e.clientX,TD,visibleDuration());
   clampView();
   draw();drawKs();drawMinimap();
 }

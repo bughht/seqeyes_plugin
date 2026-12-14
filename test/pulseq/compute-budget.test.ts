@@ -10,11 +10,19 @@ import {
   INTERACTIVE_COMPUTE_LIMITS,
   KSPACE_CONFIRMATION_MEMORY_BYTES,
   kspaceExceedsInteractiveBudget,
+  pnsNeedsWindow,
 } from '../../src/pulseq/computeBudget';
 import { calculateKspace } from '../../src/pulseq/kspace';
 import type { DecodedBlock, DecodedGradWaveform } from '../../src/pulseq/types';
 
 describe('interactive calculation budgets', () => {
+  it('bounds the PNS raster work even when a coarse plot would fit in memory', () => {
+    const raster = 1e-5;
+    expect(pnsNeedsWindow(INTERACTIVE_COMPUTE_LIMITS.pnsOverviewRasterSamples * raster, raster)).toBe(false);
+    expect(pnsNeedsWindow(7429.5936, raster)).toBe(true);
+    expect(pnsNeedsWindow(60, raster)).toBe(false);
+  });
+
   it('estimates native-raster and ADC work without allocating result arrays', () => {
     const blocks: DecodedBlock[] = [{
       index: 1,

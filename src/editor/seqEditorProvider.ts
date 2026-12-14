@@ -18,7 +18,8 @@
 import * as vscode from 'vscode';
 import { parseSequenceBytes } from '../pulseq/sequenceReader';
 import {
-    createSequenceDecodeContext,
+    createDisplayDecodeContext,
+    rfResponseInput,
     decodeAllBlocks,
     decodeBlockRange,
     getTotalDuration,
@@ -36,7 +37,7 @@ import {
     type PnsHardware,
     type PnsResult,
 } from '../pulseq/pns';
-import { selectM1WindowBlocks, selectPnsWindowBlocks } from '../pulseq/derivedWindow';
+import { calculatePnsWindow, selectM1WindowBlocks, selectPnsWindowBlocks } from '../pulseq/derivedWindow';
 import { computeGradientSpectrogram } from '../pulseq/gradSpectrum';
 import { synthesizeGradientSound } from '../pulseq/gradientSound';
 import {
@@ -46,6 +47,7 @@ import {
 import {
     audioBudgetRefusal,
     derivedDetailViewLimitSec,
+    pnsNeedsWindow,
     estimateAudioCost,
     estimateDerivedCost,
     estimateKspacePeakMemoryBytes,
@@ -60,6 +62,7 @@ import {
 import { downsampleM4 } from '../pulseq/displayDownsampling';
 import { exportKspaceArtifactsFromBytes } from '../pulseq/kspaceExport';
 import { detectSequenceTiming } from '../pulseq/trdetect';
+import { analyzeRfDetail } from './rfDetail';
 import {
     estimateEnvelopeJsonBytes,
     MAX_V8_STRING_LENGTH,
@@ -94,6 +97,7 @@ export interface SeqEyesDiagnosticLoadState {
     hasTiming: boolean;
     panelTitle: string;
     loadedAt: string;
+    renderedPnsWindow?: boolean;
 }
 
 export interface SeqEyesDiagnosticErrorState {
@@ -168,7 +172,7 @@ export async function computeSpectrogramForTest(
 ): Promise<SeqEyesDiagnosticSpectrogramResult> {
     const bytes = await vscode.workspace.fs.readFile(sourceUri);
     const sequence = parseSequenceBytes(bytes, uriFileName(sourceUri));
-    const blocks = decodeAllBlocks(sequence);
+    const blocks = decodeAllBlocks(sequence, { skipRfResponse: true });
     const spectrogram = computeGradientSpectrogram(
         selectWindowBlocks(blocks, startSec, endSec),
         sequence.rasterTimes.gradientRaster,
@@ -216,7 +220,7 @@ export async function synthesizeGradientSoundForTest(
 ): Promise<SeqEyesDiagnosticSoundResult> {
     const bytes = await vscode.workspace.fs.readFile(sourceUri);
     const sequence = parseSequenceBytes(bytes, uriFileName(sourceUri));
-    const blocks = decodeAllBlocks(sequence);
+    const blocks = decodeAllBlocks(sequence, { skipRfResponse: true });
     const sound = synthesizeGradientSound(
         selectWindowBlocks(blocks, startSec, endSec),
         { ...(options ?? {}), startSec, endSec },
@@ -365,7 +369,7 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
         };
 
         const allActiveBlocks = (): DecodedBlock[] => {
-            if (!activeBlocks.length && activeSequence) activeBlocks = decodeAllBlocks(activeSequence);
+            if (!activeBlocks.length && activeSequence) activeBlocks = decodeAllBlocks(activeSequence, { skipRfResponse: true });
             return activeBlocks;
         };
 
@@ -406,6 +410,15 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
          * did not ask for has no business reporting that a file they may have
          * moved months ago is missing.
          */
+        const displayPns = (hardware: PnsHardware) => {
+            if (pnsNeedsWindow(activeTotalDuration, activeGradientRaster)) {
+                panel.webview.postMessage({ type: 'pnsWindowOnly', sequenceGeneration });
+                return;
+            }
+            const pns = calculatePnsForDisplay(hardware);
+            panel.webview.postMessage({ type: 'pnsData', pns: serializePns(pns) });
+        };
+
         const applyAscUri = async (uri: vscode.Uri, silent: boolean): Promise<boolean> => {
             try {
                 const profile = parseAscProfile(await readAscProfileText(uri));
@@ -419,8 +432,7 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
                 });
                 if (profile.pns) {
                     activePnsHardware = profile.pns;
-                    const pns = calculatePnsForDisplay(profile.pns);
-                    panel.webview.postMessage({ type: 'pnsData', pns: serializePns(pns) });
+                    displayPns(profile.pns);
                 } else if (!profile.acoustic.length) {
                     if (!silent) {
                         panel.webview.postMessage({
@@ -454,10 +466,13 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
          * may have deliberately moved.
          */
         const restoreRememberedAsc = async (): Promise<void> => {
-            if (activePnsHardware || activeAcousticBands.length) return;
+            if (activePnsHardware) {
+                displayPns(activePnsHardware);
+                return;
+            }
+            if (activeAcousticBands.length) return;
             const remembered = this._rememberedAscUri();
             if (!remembered) return;
-            allActiveBlocks();
             try {
                 await vscode.workspace.fs.stat(remembered);
             } catch {
@@ -488,7 +503,7 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
 
                 const totalBlocks = seq.blocks.length;
                 activeSequence = seq;
-                activeDecodeContext = createSequenceDecodeContext(seq);
+                activeDecodeContext = createDisplayDecodeContext(seq);
                 activeBlocks = [];
                 activeGradientRaster = seq.rasterTimes.gradientRaster;
                 activeRfRaster = seq.rasterTimes.rfRaster;
@@ -533,7 +548,7 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
 
 
                 postProgress('decode', 15, `Preparing ${totalBlocks} blocks in bounded batches\u2026`);
-                const packed = packSequenceBlocks(seq);
+                const packed = packSequenceBlocks(seq, 512, activeDecodeContext);
                 if (packed.notice) sequenceNotices.push(packed.notice);
 
                 // The waveform samples travel as binary buffers, but a sequence
@@ -633,7 +648,12 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
 
         // ── Handle messages from webview ──
         panel.webview.onDidReceiveMessage(async (msg) => {
-            if (msg.command === 'log') {
+            if (msg.command === 'pnsWindowRendered' && process.env.SEQEYES_TEST_MODE === '1') {
+                if (msg.sequenceGeneration === sequenceGeneration &&
+                    diagnosticState.lastLoad?.activeUri === activeUri.toString()) {
+                    diagnosticState.lastLoad.renderedPnsWindow = true;
+                }
+            } else if (msg.command === 'log') {
                 console.log('[SeqEyes]', msg.text);
             } else if (msg.command === 'openFile') {
                 const uris = await vscode.window.showOpenDialog({
@@ -652,6 +672,15 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
                 }
             } else if (msg.command === 'exportKspace') {
                 await this._exportKspace(activeUri);
+            } else if (msg.command === 'requestRfResponse') {
+                if (!activeDecodeContext || msg.sequenceGeneration !== sequenceGeneration) return;
+                let response = null;
+                try {
+                    response = analyzeRfDetail(rfResponseInput(activeDecodeContext, msg.index));
+                } catch {
+                    // Keep the waveform available even if this event cannot be analysed.
+                }
+                panel.webview.postMessage({ type: 'rfResponse', sequenceGeneration, key: msg.key, response });
             } else if (msg.command === 'requestWaveformDetail') {
                 const requestId = Number(msg.requestId);
                 const requestedGeneration = Number(msg.sequenceGeneration);
@@ -844,7 +873,6 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
                     panel.webview.postMessage({ type: 'pnsError', message: 'Load a sequence before loading an ASC profile.' });
                     return;
                 }
-                allActiveBlocks();
                 const uris = await vscode.window.showOpenDialog({
                     canSelectMany: false,
                     filters: { 'Siemens ASC Profiles': ['asc'], 'All Files': ['*'] },
@@ -852,8 +880,7 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
                 });
                 if (!uris || uris.length === 0) {
                     if (activePnsHardware) {
-                        const pns = calculatePnsForDisplay(activePnsHardware);
-                        panel.webview.postMessage({ type: 'pnsData', pns: serializePns(pns) });
+                        displayPns(activePnsHardware);
                     } else {
                         panel.webview.postMessage({ type: 'pnsSelectionCancelled' });
                     }
@@ -872,24 +899,16 @@ export class SeqEditorProvider implements vscode.CustomReadonlyEditorProvider<Se
                     return;
                 }
                 const selected = selectPnsWindowBlocks(
-                    allActiveBlocks(),
+                    activeWindowBlocks,
                     Number(msg.startSec),
                     Number(msg.endSec),
                     activePnsHardware,
                 );
-                const estimate = estimateDerivedCost(selected.blocks, activeGradientRaster);
-                if (!selected.blocks.length || estimate.rasterSamples > INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples) {
-                    panel.webview.postMessage({
-                        type: 'pnsWindowData',
-                        requestId: msg.requestId,
-                        pns: { valid: false, error: 'The requested PNS detail window is still too large. Zoom in further.' },
-                    });
-                    return;
-                }
                 try {
-                    const pns = calculatePns(selected.blocks, activeGradientRaster, activePnsHardware);
+                    const pns = calculatePnsWindow(selected, activeGradientRaster, activePnsHardware);
                     panel.webview.postMessage({
                         type: 'pnsWindowData',
+                        confirmRender: process.env.SEQEYES_TEST_MODE === '1',
                         requestId: msg.requestId,
                         pns: serializePnsWindow(
                             pns,
