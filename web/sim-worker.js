@@ -3292,73 +3292,6 @@
     return Uint8Array.from(out);
   }
 
-  // src/pulseq/fft.ts
-  var twiddleCache = /* @__PURE__ */ new Map();
-  function isPowerOfTwo(n) {
-    return n > 0 && (n & n - 1) === 0;
-  }
-  function nextPowerOfTwo(n) {
-    if (n <= 1) return 1;
-    let p = 1;
-    while (p < n) p *= 2;
-    return p;
-  }
-  function getTwiddles(n) {
-    const cached = twiddleCache.get(n);
-    if (cached) return cached;
-    if (!isPowerOfTwo(n)) throw new Error(`FFT size must be a power of two, got ${n}`);
-    const cos = new Float64Array(n / 2);
-    const sin = new Float64Array(n / 2);
-    for (let i2 = 0; i2 < n / 2; i2++) {
-      const angle = -2 * Math.PI * i2 / n;
-      cos[i2] = Math.cos(angle);
-      sin[i2] = Math.sin(angle);
-    }
-    const bits2 = Math.round(Math.log2(n));
-    const reverse = new Uint32Array(n);
-    for (let i2 = 0; i2 < n; i2++) {
-      let r = 0;
-      for (let b = 0; b < bits2; b++) if (i2 & 1 << b) r |= 1 << bits2 - 1 - b;
-      reverse[i2] = r;
-    }
-    const table = { cos, sin, reverse };
-    twiddleCache.set(n, table);
-    return table;
-  }
-  function fftInPlace(re, im, n) {
-    const { cos, sin, reverse } = getTwiddles(n);
-    for (let i2 = 0; i2 < n; i2++) {
-      const j = reverse[i2];
-      if (j > i2) {
-        let tmp = re[i2];
-        re[i2] = re[j];
-        re[j] = tmp;
-        tmp = im[i2];
-        im[i2] = im[j];
-        im[j] = tmp;
-      }
-    }
-    for (let size = 2; size <= n; size *= 2) {
-      const half = size / 2;
-      const step = n / size;
-      for (let start = 0; start < n; start += size) {
-        for (let k = 0; k < half; k++) {
-          const twiddleIndex = k * step;
-          const wr = cos[twiddleIndex];
-          const wi = sin[twiddleIndex];
-          const a = start + k;
-          const b = a + half;
-          const xr = re[b] * wr - im[b] * wi;
-          const xi = re[b] * wi + im[b] * wr;
-          re[b] = re[a] - xr;
-          im[b] = im[a] - xi;
-          re[a] += xr;
-          im[a] += xi;
-        }
-      }
-    }
-  }
-
   // src/pulseq/rfWaveform.ts
   function rasterCellCount(shapes) {
     if (!shapes.timeShape) {
@@ -3466,6 +3399,110 @@
       phaseCycles: new Float64Array(count),
       uniform
     };
+  }
+
+  // src/pulseq/computeBudget.ts
+  var INTERACTIVE_COMPUTE_LIMITS = Object.freeze({
+    rfResponseCells: 2e6,
+    rfResponseEvents: 2e3,
+    kspaceRasterSamples: 12e6,
+    kspaceAdcSamples: 8e6,
+    kspaceGridCandidates: 18e6,
+    derivedRasterSamples: 2e6,
+    // A coarse PNS plot still filters every raster sample on the host thread.
+    // Bound that work separately from the number of points sent to the plot.
+    pnsOverviewRasterSamples: 12e6,
+    /**
+     * Ceiling on the display samples one sequence load may carry to the VS Code
+     * webview, counted as (time, amplitude) pairs across every RF and gradient
+     * waveform. At 12 bytes per pair this bounds the shared binary buffers at
+     * roughly 137 MiB in the extension host and again in the renderer.
+     * Per-waveform detail is reduced uniformly once a sequence would exceed it,
+     * because the alternative is an allocation neither process can satisfy.
+     */
+    displayTransportSamples: 12e6,
+    /**
+     * Gradient spectrogram ceilings. Unlike k-space these are never offered
+     * as a dangerous override: the spectrogram is scoped to the visible
+     * window, so the remedy is always "zoom in" rather than "risk the host".
+     */
+    spectrogramColumns: 1024,
+    spectrogramFftPoints: 16384,
+    spectrogramTotalCells: 4e6,
+    spectrogramInputSamples: 8e6,
+    /** About 61.2 s of stereo audio at 44.1 kHz. */
+    audioSamples: 54e5
+  });
+  var KSPACE_CONFIRMATION_MEMORY_BYTES = 1024 ** 3;
+  function rfResponseKey(block) {
+    return [block.rfId, block.gxId, block.gyId, block.gzId].join(":");
+  }
+
+  // src/pulseq/fft.ts
+  var twiddleCache = /* @__PURE__ */ new Map();
+  function isPowerOfTwo(n) {
+    return n > 0 && (n & n - 1) === 0;
+  }
+  function nextPowerOfTwo(n) {
+    if (n <= 1) return 1;
+    let p = 1;
+    while (p < n) p *= 2;
+    return p;
+  }
+  function getTwiddles(n) {
+    const cached = twiddleCache.get(n);
+    if (cached) return cached;
+    if (!isPowerOfTwo(n)) throw new Error(`FFT size must be a power of two, got ${n}`);
+    const cos = new Float64Array(n / 2);
+    const sin = new Float64Array(n / 2);
+    for (let i2 = 0; i2 < n / 2; i2++) {
+      const angle = -2 * Math.PI * i2 / n;
+      cos[i2] = Math.cos(angle);
+      sin[i2] = Math.sin(angle);
+    }
+    const bits2 = Math.round(Math.log2(n));
+    const reverse = new Uint32Array(n);
+    for (let i2 = 0; i2 < n; i2++) {
+      let r = 0;
+      for (let b = 0; b < bits2; b++) if (i2 & 1 << b) r |= 1 << bits2 - 1 - b;
+      reverse[i2] = r;
+    }
+    const table = { cos, sin, reverse };
+    twiddleCache.set(n, table);
+    return table;
+  }
+  function fftInPlace(re, im, n) {
+    const { cos, sin, reverse } = getTwiddles(n);
+    for (let i2 = 0; i2 < n; i2++) {
+      const j = reverse[i2];
+      if (j > i2) {
+        let tmp = re[i2];
+        re[i2] = re[j];
+        re[j] = tmp;
+        tmp = im[i2];
+        im[i2] = im[j];
+        im[j] = tmp;
+      }
+    }
+    for (let size = 2; size <= n; size *= 2) {
+      const half = size / 2;
+      const step = n / size;
+      for (let start = 0; start < n; start += size) {
+        for (let k = 0; k < half; k++) {
+          const twiddleIndex = k * step;
+          const wr = cos[twiddleIndex];
+          const wi = sin[twiddleIndex];
+          const a = start + k;
+          const b = a + half;
+          const xr = re[b] * wr - im[b] * wi;
+          const xi = re[b] * wi + im[b] * wr;
+          re[b] = re[a] - xr;
+          im[b] = im[a] - xi;
+          re[a] += xr;
+          im[a] += xi;
+        }
+      }
+    }
   }
 
   // src/sim/program/pwl.ts
@@ -4061,13 +4098,14 @@
     spectrumAnalyzed: false,
     limited: true
   });
-  function createSequenceDecodeContext(seq) {
+  function createSequenceDecodeContext(seq, options = {}) {
     const blockStartTimes = new Float64Array(seq.blocks.length + 1);
     for (let index = 0; index < seq.blocks.length; index++) {
       blockStartTimes[index + 1] = blockStartTimes[index] + blockDurationSeconds2(seq, seq.blocks[index]);
     }
     return {
       sequence: seq,
+      skipRfResponse: options.skipRfResponse,
       blockStartTimes,
       classifiedRfUses: classifyRfUses(seq),
       rfResponseCache: /* @__PURE__ */ new Map(),
@@ -4091,11 +4129,12 @@
         const rf = seq.rfs.get(block.rfId);
         if (rf) {
           const use = context.classifiedRfUses[i2];
-          const key = `${rf.id}:${block.gxId}:${block.gyId}:${block.gzId}`;
-          let response = context.rfResponseCache.get(key);
-          if (!response) {
-            response = context.skipRfResponse ? UNANALYZED_RF_RESPONSE : analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
-            context.rfResponseCache.set(key, response);
+          let response = UNANALYZED_RF_RESPONSE;
+          if (!context.skipRfResponse) {
+            const key = rfResponseKey(block);
+            const cached = context.rfResponseCache.get(key);
+            response = cached ?? analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
+            if (!cached) context.rfResponseCache.set(key, response);
           }
           db.rf = decodeRF(seq, rf, cumulative, dur, use, response);
         }

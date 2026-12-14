@@ -1,5 +1,6 @@
 /* SeqEyes WebView Bundle — auto-generated, do not edit */
 "use strict";
+var rfWorkerSource = "\"use strict\";(()=>{var N=new Map;function ie(e){return e>0&&(e&e-1)===0}function B(e){if(e<=1)return 1;let r=1;for(;r<e;)r*=2;return r}function ue(e){let r=N.get(e);if(r)return r;if(!ie(e))throw new Error(`FFT size must be a power of two, got ${e}`);let t=new Float64Array(e/2),u=new Float64Array(e/2);for(let o=0;o<e/2;o++){let c=-2*Math.PI*o/e;t[o]=Math.cos(c),u[o]=Math.sin(c)}let n=Math.round(Math.log2(e)),s=new Uint32Array(e);for(let o=0;o<e;o++){let c=0;for(let f=0;f<n;f++)o&1<<f&&(c|=1<<n-1-f);s[o]=c}let a={cos:t,sin:u,reverse:s};return N.set(e,a),a}function T(e,r,t){let{cos:u,sin:n,reverse:s}=ue(t);for(let a=0;a<t;a++){let o=s[a];if(o>a){let c=e[a];e[a]=e[o],e[o]=c,c=r[a],r[a]=r[o],r[o]=c}}for(let a=2;a<=t;a*=2){let o=a/2,c=t/a;for(let f=0;f<t;f+=a)for(let l=0;l<o;l++){let i=l*c,d=u[i],p=n[i],m=f+l,h=m+o,g=e[h]*d-r[h]*p,y=e[h]*p+r[h]*d;e[h]=e[m]-g,r[h]=r[m]-y,e[m]+=g,r[m]+=y}}}function F(e){if(!e.timeShape)return Math.min(e.magnitude.length,e.phaseCycles?.length??e.magnitude.length);let r=O(e);if(r<2)return r;let t=(e.timeShape[r-1]-e.timeShape[0])*e.raster;return Math.max(1,Math.round(t/e.raster))}function C(e,r){let{raster:t,magnitude:u,phaseCycles:n,timeShape:s}=e;if(!s){let d=F(e);for(let p=0;p<d;p++)r(p*t,t,u[p],n?n[p]:0);return}let a=O(e);if(a<2)return;let o=s[0]*t,c=s[a-1]*t,f=Math.max(1,Math.round((c-o)/t)),l=(c-o)/f,i=0;for(let d=0;d<f;d++){let p=o+d*l,m=p+.5*l;for(;i+1<a-1&&s[i+1]*t<=m;)i++;let h=s[i]*t,g=s[i+1]*t,y=g>h?(m-h)/(g-h):0,A=u[i],x=u[i+1],b=n?le(n[i],n[i+1],A,x,y):0;r(p,l,A+y*(x-A),b)}}function le(e,r,t,u,n){if(t===0)return r;if(u===0)return e;let s=r-e,a=s-Math.round(s);return Math.abs(a)===.5&&(a=Math.sign(s)*.5),e+n*a}function L(e){let r=ce(F(e),!e.timeShape),t=0;return C(e,(u,n,s,a)=>{r.start[t]=u,r.width[t]=n,r.magnitude[t]=s,r.phaseCycles[t]=a,t++}),r}function G(e){let r=e.length;if(r<2)return 0;let t=e[0],u=0;for(let s=0;s<r;s++)e[s]===t&&u++;if(u<2||r%u!==0)return 0;let n=r/u;for(let s=1;s<u;s++){let a=s*n;for(let o=0;o<n;o++)if(e[a+o]!==e[o])return 0}return u}function w(e,r){let t=r.shapes.get(e.magShapeId)?.samples;if(!t||t.length<1)return null;let u=e.phaseShapeId>0?r.shapes.get(e.phaseShapeId)?.samples??null:null,n=e.timeShapeId>0?r.shapes.get(e.timeShapeId)?.samples??null:null;if(n){let s=G(n);s>1&&(n=n.subarray(0,n.length/s))}return{raster:r.rasterTimes.rfRaster,magnitude:t,phaseCycles:u,timeShape:n}}function O(e){return Math.min(e.magnitude.length,e.phaseCycles?.length??e.magnitude.length,e.timeShape?.length??e.magnitude.length)}function ce(e,r){return{count:e,start:new Float64Array(e),width:new Float64Array(e),magnitude:new Float64Array(e),phaseCycles:new Float64Array(e),uniform:r}}function q(e){return e.t.length-1}function W(e,r,t){if(!(t>r))return{t:Float64Array.of(r,r),ga:new Float64Array(3),gb:new Float64Array(3)};let u=[r];for(let f of e)for(let l=0;l<f.times.length;l++){let i=f.times[l];i>r&&i<t&&u.push(i)}u.push(t),u.sort((f,l)=>f-l);let n=[];for(let f of u)(!n.length||f>n[n.length-1])&&n.push(f);let s=n.length-1,a=Float64Array.from(n),o=new Float64Array(3*s),c=new Float64Array(3*s);for(let f=0;f<3;f++){let{times:l,values:i}=e[f],d=0;for(let p=0;p<s;p++){let m=a[p],h=a[p+1];for(;d+1<l.length-1&&l[d+1]<=m;)d++;o[3*p+f]=z(l,i,d,m),c[3*p+f]=z(l,i,d,h)}}return{t:a,ga:o,gb:c}}function z(e,r,t,u){if(e.length===0)return 0;if(e.length===1)return r[0];let n=e[t],s=e[t+1],a=r[t],o=r[t+1];return s>n?a+(o-a)*(u-n)/(s-n):o}function U(e,r,t){let u=q(e),n=0,s=0,a=0,o=0;for(let c=0;c<r.length;c++){let f=r[c];for(;n<u-1&&e.t[n+1]<=f;){let p=e.t[n+1]-e.t[n],m=3*n;s+=.5*p*(e.ga[m]+e.gb[m]),a+=.5*p*(e.ga[m+1]+e.gb[m+1]),o+=.5*p*(e.ga[m+2]+e.gb[m+2]),n++}let l=e.t[n+1]-e.t[n],i=Math.min(Math.max(f-e.t[n],0),l),d=3*n;if(l>0){let p=(e.gb[d]-e.ga[d])/l,m=(e.gb[d+1]-e.ga[d+1])/l,h=(e.gb[d+2]-e.ga[d+2])/l;t[3*c]=s+i*(e.ga[d]+.5*p*i),t[3*c+1]=a+i*(e.ga[d+1]+.5*m*i),t[3*c+2]=o+i*(e.ga[d+2]+.5*h*i)}else t[3*c]=s,t[3*c+1]=a,t[3*c+2]=o}}function me(e,r,t,u,n=0){let s=q(e),a=n;for(;a<s-1&&e.t[a+1]<=r;)a++;for(let o=a;o<s&&e.t[o]<t;o++){let c=Math.max(r,e.t[o]),f=Math.min(t,e.t[o+1]);if(!(f>c))continue;let l=e.t[o+1]-e.t[o],i=3*o;for(let d=0;d<3;d++){let p=e.ga[i+d],m=(e.gb[i+d]-p)/l,h=p+m*(c-e.t[o]),g=p+m*(f-e.t[o]);u[d]+=.5*(h+g)*(f-c)}}return a}function X(e,r,t,u){let n=r.length,s=new Float64Array(3*n),a=new Float64Array(3),o=0;for(let c=0;c<n;c++){a.fill(0);let f=r[c]-u,l=f+t[c];o=me(e,f,l,a,o);for(let i=0;i<3;i++)s[3*c+i]=a[i]/t[c]}return s}var E=131072,fe=131072,de=8,pe=64,V=4,be=.5,$=.01,D=360,P=2*Math.PI,he=.05,ge=1,ye=.01;function v(e,r,t=e.use,u=null){if(Ae(e,r)>fe)return{carrierAreaDeg:Se(e,r),bands:[],spectrumAnalyzed:!1,limited:!0};let n=xe(e,r),s=j(n,0),a=t.toLowerCase(),o=a===\"i\"||a===\"inversion\",c=!1;if(u&&!o){let p=Me(n,u);if(p){let m=p.modelled?Fe(n,p,u.freqOffsetHz,s):null;if(m)return m;c=!0}}let f,l=!1,i=!1;o?f=[0]:n.uniform&&n.real.length<=E?(f=Re(n),l=!0):(f=[0],i=!0);let d=f.map(p=>{let m=j(n,p),h=Q(n,p);return{frequencyOffsetHz:p,spectralAreaDeg:m,polarFlipDeg:h.polarFlipDeg,mz:h.mz}});return{carrierAreaDeg:s,bands:d,spectrumAnalyzed:l,limited:i,...c?{domain:\"unmodelled\"}:{}}}function Se(e,r){let t=w(e,r);if(!t)return 0;let u=0,n=0;return C(t,(s,a,o,c)=>{let f=e.amplitude*o,l=P*c;!Number.isFinite(f)||!Number.isFinite(l)||(u+=f*Math.cos(l)*a,n+=f*Math.sin(l)*a)}),D*Math.hypot(u,n)}function Ae(e,r){let t=w(e,r);return t?F(t):0}function xe(e,r){let t=r.rasterTimes.rfRaster,u=w(e,r);if(!u)return K(t);let n=L(u);if(n.count<1)return K(t);let s=new Float64Array(n.count),a=new Float64Array(n.count),o=new Float64Array(n.count),c=new Float64Array(n.count),f=!0;for(let l=0;l<n.count;l++){let i=e.amplitude*n.magnitude[l],d=P*n.phaseCycles[l],p=n.width[l];o[l]=n.start[l]+.5*p,c[l]=Number.isFinite(p)&&p>0?p:0;let m=Number.isFinite(i)&&Number.isFinite(d);s[l]=m?i*Math.cos(d):0,a[l]=m?i*Math.sin(d):0,Math.abs(c[l]-t)>Math.max(1e-12,t*1e-6)&&(f=!1)}return{real:s,imaginary:a,starts:n.start,times:o,widths:c,uniform:f,dwell:f?t:c[0]}}function K(e){return{real:new Float64Array(0),imaginary:new Float64Array(0),starts:new Float64Array(0),times:new Float64Array(0),widths:new Float64Array(0),uniform:!0,dwell:e}}function j(e,r){return H(e,e.times,r)}function H(e,r,t){let u=0,n=0;for(let s=0;s<e.real.length;s++){let a=-P*t*r[s],o=Math.cos(a),c=Math.sin(a),f=e.widths[s];u+=(e.real[s]*o-e.imaginary[s]*c)*f,n+=(e.real[s]*c+e.imaginary[s]*o)*f}return D*Math.hypot(u,n)}function Re(e){let r=e.real.length;if(r===0||!Number.isFinite(e.dwell)||e.dwell<=0)return[0];let t=Z(r);if(t>E)return[0];let u=new Float64Array(t),n=new Float64Array(t);u.set(e.real),n.set(e.imaginary),T(u,n,t);let s=J(u,n,e.dwell,1/(t*e.dwell));return s.length>0?s:[0]}function Z(e){let r=e<=Math.floor(E/V)?e*V:e;return B(Math.max(pe,r))}function J(e,r,t,u){let n=e.length,s=n/2,a=i=>D*t*Math.sqrt(e[i]*e[i]+r[i]*r[i]),o=0;for(let i=0;i<n;i++)o=Math.max(o,a(i));if(!Number.isFinite(o)||o<$)return[];let c=Math.max($,o*be),f=[],l=null;for(let i=-s;i<s;i++){let d=a(i<0?i+n:i);if(d>=c){let p=d*d-c*c;l||(l={frequencySum:0,weightSum:0,peakAreaDeg:0}),l.frequencySum+=i*u*p,l.weightSum+=p,l.peakAreaDeg=Math.max(l.peakAreaDeg,d)}else l&&(f.push(l),l=null)}return l&&f.push(l),f.filter(i=>i.weightSum>0).sort((i,d)=>d.peakAreaDeg-i.peakAreaDeg).slice(0,de).map(i=>i.frequencySum/i.weightSum).sort((i,d)=>i-d)}function Me(e,r){let t=e.real.length;if(t===0)return null;let u=e.starts[0],n=e.starts[t-1]+e.widths[t-1],s=W([k(r.axes[0],u,n),k(r.axes[1],u,n),k(r.axes[2],u,n)],u,n),a=X(s,e.starts,e.widths,0),o=new Float64Array(3*t);U(s,e.times,o);let c=ee(e),f=0;for(let b=0;b<t;b++)f=Math.max(f,c[b]);if(!(f>0))return null;let l=-1,i=-1;for(let b=0;b<t;b++)c[b]<he*f||(l<0&&(l=b),i=b);let d=0,p=0;for(let b=l;b<=i;b++)d=Math.max(d,I(o[3*b]-o[3*l],o[3*b+1]-o[3*l+1],o[3*b+2]-o[3*l+2])),p=Math.max(p,I(a[3*b],a[3*b+1],a[3*b+2]));if(d<ge)return null;let m=[0,1,2].map(b=>o[3*i+b]-o[3*l+b]),h=I(m[0],m[1],m[2]),g=\"s\",y=h>0;if(y){let b=0;for(let S=1;S<3;S++)Math.abs(m[S])>Math.abs(m[b])&&(b=S);let R=Math.sign(m[b]);for(let S=0;S<3;S++)m[S]*=R/h;Math.abs(m[b])>1-1e-9&&(g=[\"x\",\"y\",\"z\"][b],m.fill(0),m[b]=1)}let A=new Float64Array(t),x=new Float64Array(t);for(let b=0;b<t;b++)A[b]=o[3*b]*m[0]+o[3*b+1]*m[1]+o[3*b+2]*m[2],x[b]=a[3*b]*m[0]+a[3*b+1]*m[1]+a[3*b+2]*m[2];if(y){let b=Math.sign(A[i]-A[l]),R=ye*p;for(let S=l;S<=i&&y;S++){let M=x[S];(I(a[3*S]-M*m[0],a[3*S+1]-M*m[1],a[3*S+2]-M*m[2])>R||b*M<-R)&&(y=!1)}}return{k:A,gradient:x,axis:g,first:l,last:i,modelled:y}}function k(e,r,t){let u=Math.min(e.times.length,e.values.length);if(u===0)return{times:[r,t],values:[0,0]};let n=e.times[0],s=e.times[u-1];if(n<=r&&s>=t)return e;let a=[],o=[];n>r&&(a.push(r,n),o.push(0,0));for(let c=0;c<u;c++)a.push(e.times[c]),o.push(e.values[c]);return s<t&&(a.push(s,t),o.push(0,0)),{times:a,values:o}}function Fe(e,r,t,u){let n=t!==0?we(e,t):e,s=Ee(n,r);if(!s)return null;let a=ee(n),o=0,c=0;for(let i=0;i<n.real.length;i++){let d=a[i]*n.widths[i];o+=d*r.gradient[i],c+=d}let f=c>0?o/c:0,l=s.map(i=>{let d=Q(e,-t,r.gradient,i);return{frequencyOffsetHz:f*i-t,positionM:i,spectralAreaDeg:H(n,r.k,i),polarFlipDeg:d.polarFlipDeg,mz:d.mz}});return{carrierAreaDeg:u,bands:l,spectrumAnalyzed:!0,limited:!1,domain:\"position\",axis:r.axis}}function we(e,r){let t=new Float64Array(e.real.length),u=new Float64Array(e.real.length);for(let n=0;n<t.length;n++){let s=P*r*e.times[n],a=Math.cos(s),o=Math.sin(s);t[n]=e.real[n]*a-e.imaginary[n]*o,u[n]=e.real[n]*o+e.imaginary[n]*a}return{...e,real:t,imaginary:u}}function Ee(e,r){let{k:t,gradient:u,first:n,last:s}=r,a=0;for(let m=n;m<=s;m++)a=Math.max(a,Math.abs(u[m])*e.widths[m]);if(!(a>0))return null;let o=a,c=Y(t,0,t.length-1),f=Math.floor((c.high-c.low)/o)+2;f>E&&(c=Y(t,n,s),f=Math.floor((c.high-c.low)/o)+2);let l=Z(f);if(l>E)return null;let i=new Float64Array(l),d=new Float64Array(l);for(let m=0;m<t.length;m++){if(t[m]<c.low||t[m]>c.high)continue;let h=(t[m]-c.low)/o,g=Math.min(Math.floor(h),f-2),y=h-g,A=e.widths[m];i[g]+=(1-y)*e.real[m]*A,d[g]+=(1-y)*e.imaginary[m]*A,i[g+1]+=y*e.real[m]*A,d[g+1]+=y*e.imaginary[m]*A}T(i,d,l);let p=J(i,d,1,1/(l*o));return p.length>0?p:null}function Y(e,r,t){let u=1/0,n=-1/0;for(let s=r;s<=t;s++)u=Math.min(u,e[s]),n=Math.max(n,e[s]);return{low:u,high:n}}function Q(e,r,t=null,u=0){let n=1,s=0,a=0,o=0;for(let d=0;d<e.real.length;d++){let p=e.real[d],m=e.imaginary[d],h=t?r+t[d]*u:r,g=Math.sqrt(p*p+m*m+h*h),y=e.widths[d];if(!(g>0)||!(y>0))continue;let A=Math.sin(Math.PI*g*y),x=Math.cos(Math.PI*g*y),b=-h/g*A,R=m/g*A,S=-p/g*A,M=x*n-b*s-R*a-S*o,_=x*s+b*n-R*o+S*a,ae=R*n-S*s+x*a+b*o,se=R*s+S*n+x*o-b*a;n=M,s=_,a=ae,o=se}let c=n*n+s*s,f=a*a+o*o,l=c+f,i=l>0?Ie((c-f)/l,-1,1):1;return{mz:i,polarFlipDeg:Math.acos(i)*180/Math.PI}}function ee(e){let r=new Float64Array(e.real.length);for(let t=0;t<r.length;t++)r[t]=Math.sqrt(e.real[t]*e.real[t]+e.imaginary[t]*e.imaginary[t]);return r}function I(e,r,t){return Math.sqrt(e*e+r*r+t*t)}function Ie(e,r,t){return Math.max(r,Math.min(t,e))}var te=Object.freeze({rfResponseCells:2e6,rfResponseEvents:2e3,kspaceRasterSamples:12e6,kspaceAdcSamples:8e6,kspaceGridCandidates:18e6,derivedRasterSamples:2e6,pnsOverviewRasterSamples:12e6,displayTransportSamples:12e6,spectrogramColumns:1024,spectrogramFftPoints:16384,spectrogramTotalCells:4e6,spectrogramInputSamples:8e6,audioSamples:54e5}),Xe=1024**3;var ne=Object.freeze({carrierAreaDeg:NaN,bands:[],spectrumAnalyzed:!1,limited:!0});var mt=te.derivedRasterSamples;var ft=2*Math.PI;function re(e){if(e===ne)return{deferred:!0};let r=e.domain===\"position\",t={a0:e.carrierAreaDeg,rs:Number(e.spectrumAnalyzed),rl:Number(e.limited),rb:e.bands.map(u=>{let n=[u.frequencyOffsetHz,u.spectralAreaDeg,u.polarFlipDeg,u.mz];return r&&n.push(u.positionM??NaN),n})};return r?(t.rd=\"p\",t.rx=e.axis??\"s\"):e.domain===\"unmodelled\"&&(t.rd=\"u\"),t}function oe(e){let{rf:r,sequence:t,use:u,gradient:n}=e;return re(v(r,t,u,n))}self.onmessage=({data:e})=>{let{key:r,input:t}=e;try{self.postMessage({key:r,response:oe(t)})}catch{self.postMessage({key:r,response:null})}};})();\n";
 /* ══ prefs.js ══ */
 /* ═══════════════════════════════════════════════════════════════════════
    Viewer preferences — one consent-gated gateway to localStorage
@@ -1528,6 +1529,135 @@ var SeqEyesChannelOrder = (function () {
 })();
 
 
+/* ══ minimap.js ══ */
+/* The overview has its own canvas, spanning the whole sequence. Both hosts
+   pass the same packed events and the main plot's visible time interval. */
+var SeqEyesMinimap = (function(){
+  'use strict';
+
+  function buildBands(canvas,blocks,total,dpr,style){
+    var width=canvas.width,height=canvas.height,scale=width/total;
+    var cache=document.createElement('canvas');
+    cache.width=width;cache.height=height;
+    var ctx=cache.getContext('2d');
+    ctx.fillStyle=style.getPropertyValue('--trbg').trim();
+    ctx.fillRect(0,0,width,height);
+
+    // Count in backing pixels. Even a subpixel event can be the only RF
+    // pulse in a long interval, so never stride through the block list.
+    var rf=new Uint8Array(width),gx=new Uint8Array(width),gy=new Uint8Array(width);
+    var gz=new Uint8Array(width),adc=new Uint8Array(width);
+    function mark(row,start,end){
+      if(!(end>start))return;
+      var left=Math.max(0,Math.floor(start*scale));
+      var right=Math.min(width,Math.ceil(end*scale));
+      for(var x=left;x<right;x++)if(row[x]<3)row[x]++;
+    }
+    function gradient(row,g){
+      if(!g||g.ty==='none'||!g.t.length)return;
+      // Delayed trapezoids include a drawing anchor at the block start.
+      var first=g.ty==='trap'&&g.t.length===5?1:0;
+      mark(row,g.t[first],g.t[g.t.length-1]);
+    }
+    for(var i=0;i<blocks.length;i++){
+      var b=blocks[i];
+      if(b.rf)mark(rf,b.rf.s,b.rf.s+b.rf.d);
+      gradient(gx,b.gx);gradient(gy,b.gy);gradient(gz,b.gz);
+      if(b.adc){
+        var start=b.adc.s+b.adc.d;
+        mark(adc,start,start+b.adc.n*b.adc.dw);
+      }
+    }
+
+    // Paint runs with identical density once. Snap both edges to the same
+    // integer row at fractional OS scaling (e.g. 125% on Windows).
+    function band(row,colour,top,bottom,weight,limit){
+      ctx.fillStyle=style.getPropertyValue(colour).trim();
+      var y=Math.round(top*dpr),h=Math.round(bottom*dpr)-y;
+      for(var x=0,next;x<width;x=next){
+        next=x+1;
+        while(next<width&&row[next]===row[x])next++;
+        if(!row[x])continue;
+        ctx.globalAlpha=Math.min(limit,row[x]*weight)/255;
+        ctx.fillRect(x,y,next-x,h);
+      }
+    }
+    band(rf,'--rf',0,5,55,140);
+    band(gx,'--gx',5,7,60,150);
+    band(gy,'--gy',7,9,60,150);
+    band(gz,'--gz',9,11,60,150);
+    band(adc,'--adc',11,height/dpr,50,130);
+    return {canvas:cache,dpr:dpr};
+  }
+
+  function durationText(seconds){
+    if(seconds>=1)return seconds.toFixed(2)+'s';
+    if(seconds>=0.001)return (seconds*1e3).toFixed(1)+'ms';
+    return (seconds*1e6).toFixed(0)+'µs';
+  }
+
+  function draw(ctx,cache,blocks,total,timing,offset,span){
+    var canvas=ctx.canvas,dpr=window.devicePixelRatio||1;
+    var w=canvas.width/dpr,h=canvas.height/dpr;
+    ctx.globalAlpha=1;
+    ctx.clearRect(0,0,w,h);
+    if(!(total>0)||!blocks.length||!w||!h)return null;
+    var style=getComputedStyle(document.body);
+    if(!cache||cache.canvas.width!==canvas.width||cache.canvas.height!==canvas.height||cache.dpr!==dpr){
+      cache=buildBands(canvas,blocks,total,dpr,style);
+    }
+    ctx.drawImage(cache.canvas,0,0,w,h);
+    var scale=w/total,fg=style.getPropertyValue('--fg').trim();
+    var tr=timing&&timing.trTimeSec,count=timing&&timing.trCount;
+    // A nominal TR can describe only part of a multi-rate sequence. Avoid
+    // extrapolating a partial grid or piling many ticks onto the same pixel.
+    var regular=tr>0&&count>1&&Math.abs(total-count*tr)<tr;
+    if(regular&&tr*scale>=4){
+      ctx.strokeStyle=fg;ctx.globalAlpha=0.10;ctx.lineWidth=0.4;ctx.beginPath();
+      for(var i=1;i<count;i++){
+        var x=i*tr*scale;
+        ctx.moveTo(x,0);ctx.lineTo(x,h);
+      }
+      ctx.stroke();
+    }
+
+    var info='';
+    if(tr>0)info+='TR='+durationText(tr)+(timing.hasExplicitTR?'':'~')+'  ';
+    if(timing&&timing.teTimeSec>0)info+='TE='+durationText(timing.teTimeSec)+'  ';
+    if(regular)info+=count+' TRs';
+    if(info){
+      ctx.globalAlpha=0.9;ctx.font='9px monospace';ctx.textAlign='left';
+      ctx.fillStyle=fg;ctx.fillText(info,4,h-4);
+    }
+
+    var left=Math.max(0,offset*scale),right=Math.min(w,(offset+span)*scale);
+    var size=right-left;
+    if(size<2){
+      // At high zoom the real span is narrower than a pixel. Keep its
+      // marker centered on the same time, including at either endpoint.
+      var center=(left+right)/2;
+      ctx.globalAlpha=1;ctx.fillStyle=fg;
+      ctx.fillRect(Math.max(0,Math.min(w-2,center-1)),0,2,h);
+    }else{
+      ctx.fillStyle=fg;ctx.globalAlpha=0.18;ctx.fillRect(left,0,size,h);
+      ctx.globalAlpha=0.65;ctx.fillStyle=style.getPropertyValue('--adc').trim();
+      if(left>0.5)ctx.fillRect(left,0,1,h);
+      if(right<w-0.5)ctx.fillRect(right-1,0,1,h);
+    }
+    ctx.globalAlpha=1;
+    return cache;
+  }
+
+  function offsetAt(canvas,clientX,total,span){
+    var r=canvas.getBoundingClientRect();
+    var fraction=Math.max(0,Math.min(1,(clientX-r.left)/Math.max(1,r.width)));
+    return total*fraction-span/2;
+  }
+
+  return {draw:draw,offsetAt:offsetAt};
+})();
+
+
 /* ══ state.js ══ */
 /* ═══════════════════════════════════════════════════════════════════════
    Application state & configuration
@@ -1906,7 +2036,7 @@ window.addEventListener('message',function(e){
     }else if(m.phase==='done'){
       fill.style.width='100%';pct.textContent='100%';
       text.textContent=m.text||'Ready';
-      setTimeout(function(){overlay.style.display='none';},500);
+      overlay.style.display='none';
     }else{
       fill.style.width=(m.percent||0)+'%';
       pct.textContent=(m.percent||0)+'%';
@@ -1915,6 +2045,7 @@ window.addEventListener('message',function(e){
     return;
   }
   if(m.type==='sequenceData'){
+    resetRfDetails(m.sequenceGeneration,null);
     resetWaveformDetail(m.sequenceGeneration);SeqEyesMarkers.reset();
     try{
       BL=unpackSequenceBlocks(m.blocks,m.sampleTimes,m.sampleValues,m.sampleCount||0);
@@ -1926,6 +2057,7 @@ window.addEventListener('message',function(e){
     setViewerNotice('sequence',m.notices&&m.notices.length?m.notices:null);
     setViewerNotice('kspaceOverrideFailure',null);setKspaceSafetyWarning(m.kspaceSafety||null);
     setViewerNotice('m1',null);setViewerNotice('pns',null);setViewerNotice('pnsThreshold',null);
+    setViewerNotice('pnsCoarse',null);setViewerNotice('pnsDetail',null);
     waveformOverview=createWaveformOverview(BL);
     RR=m.rfRaster||RR;AR=m.adcRaster||AR;BR=m.blockRaster||BR;
     blockPos=m.blockPositions||[];
@@ -1946,11 +2078,11 @@ window.addEventListener('message',function(e){
     SeqEyesPanel.onSequenceLoaded();
     /* Ask the host to re-apply the ASC profile it remembered from an earlier
        session.  Sent only now because PNS needs the sequence's blocks, and
-       gated on the settings switch so one "no" covers both hosts.  The
-       extension ignores it once a profile is loaded, so a second sequence in
-       the same tab costs nothing. */
+       gated on the settings switch so one "no" covers both hosts. */
     if(vscApi&&SeqEyesPrefs.enabled())vscApi.postMessage({command:'restoreAsc'});
     requestAnimationFrame(function(){refreshLayout();draw();drawKs();drawMinimap();});
+  }else if(m.type==='rfResponse'){
+    if(m.sequenceGeneration===rfDetails.generation)finishRfDetail(m.key,m.response);
   }else if(m.type==='waveformDetailData'){
     var detailBlocks;
     try{
@@ -2033,6 +2165,12 @@ window.addEventListener('message',function(e){
     if(m.sequenceGeneration!==labelGeneration)return;
     labelBusy=false;buildLegend();
     setViewerNotice('labels','The MDH labels could not be evaluated: '+(m.message||'unknown error')+'.');
+  }else if(m.type==='pnsWindowOnly'){
+    if(m.sequenceGeneration!==labelGeneration)return;
+    pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
+    pnsData={windowOnly:true,coarse:true};pnsWindowData=null;pnsWindowPending=null;
+    setViewerNotice('pns',null);setViewerNotice('pnsDetail',null);setViewerNotice('pnsThreshold',null);
+    chVis[7]=true;gMax[7]=100;buildLegend();draw();
   }else if(m.type==='pnsData'){
     pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
     if(m.pns&&m.pns.valid){
@@ -2046,11 +2184,26 @@ window.addEventListener('message',function(e){
       setViewerNotice('pns','PNS calculation failed: '+((m.pns&&m.pns.error)||'unknown error')+' Zoom in to inspect waveform detail.');
     }
   }else if(m.type==='pnsWindowData'){
-    if(pnsWindowPending&&m.requestId!==pnsWindowPending.requestId)return;
+    if(!pnsWindowPending||m.requestId!==pnsWindowPending.requestId)return;
+    var requested=pnsWindowPending;
     pnsWindowPending=null;
     if(m.pns&&m.pns.valid){
       pnsWindowData=createPnsSeriesPayload(m.pns);
+      // The samples can end before the requested time in a gradient-free
+      // delay. That gap has already been queried and needs no further request.
+      pnsWindowData.startSec=requested.startSec;pnsWindowData.endSec=requested.endSec;
+      if(pnsData.windowOnly){
+        gMax[7]=pnsPlotMax(pnsData,pnsWindowData);
+        pnsWindowData.ok=m.pns.ok;
+        setViewerNotice('pnsDetail',null);
+      }
       draw();
+      if(m.confirmRender&&vscApi&&pnsSeriesShown(ox,ox+visibleDuration())===pnsWindowData&&
+         mc.width>0&&mc.height>0&&document.getElementById('poverlay').style.display==='none'){
+        vscApi.postMessage({command:'pnsWindowRendered',sequenceGeneration:labelGeneration});
+      }
+    }else if(pnsData.windowOnly){
+      setViewerNotice('pnsDetail','PNS detail unavailable: '+((m.pns&&m.pns.error)||'no samples in view'));
     }
   }else if(m.type==='pnsError'){
     pnsBusy=false;if(pnsBtn)pnsBtn.disabled=false;
@@ -2115,9 +2268,20 @@ function computeGlobalMax(){
     if(b.gy&&b.gy.ty!=='none'&&Math.abs(b.gy.a||0)>gMax[3])gMax[3]=Math.abs(b.gy.a);
     if(b.gz&&b.gz.ty!=='none'&&Math.abs(b.gz.a||0)>gMax[4])gMax[4]=Math.abs(b.gz.a);
   }
-  if(pnsData)gMax[7]=Math.max(gMax[7],pnsData.x.maxAbs,pnsData.y.maxAbs,pnsData.z.maxAbs,pnsData.n.maxAbs);
+  if(pnsData)gMax[7]=pnsPlotMax(pnsData,pnsWindowData);
   if(m1Data){gMax[8]=Math.max(gMax[8],m1Data.x.maxAbs);gMax[9]=Math.max(gMax[9],m1Data.y.maxAbs);gMax[10]=Math.max(gMax[10],m1Data.z.maxAbs);}
   gMax[0]=Math.max(gMax[0],100);
+}
+
+function pnsPlotMax(overview,detail){
+  var data=overview.windowOnly?detail:overview;
+  if(!data)return 100;
+  return Math.max(overview.windowOnly?100:0.001,data.x.maxAbs,data.y.maxAbs,data.z.maxAbs,data.n.maxAbs);
+}
+
+function pnsWindowNotice(detailed){
+  return 'PNS covers the displayed window only. No full-sequence PNS check was performed.'+
+    (detailed?'':' Zoom in to see local PNS.');
 }
 
 function createPnsSeriesPayload(pns){
@@ -2201,6 +2365,7 @@ function requestPnsWindow(vs,ve){
   if(!shouldRequestFinePnsWindow(vs,ve))return;
   if(pnsWindowCovers(pnsWindowData,vs,ve)||pnsWindowCovers(pnsWindowPending,vs,ve))return;
   var dur=Math.max(ve-vs,minRasterTime()),pad=Math.max(dur*.5,seqTiming&&seqTiming.trTimeSec?seqTiming.trTimeSec:0);
+  pad=Math.min(pad,seqTiming.derivedDetailMaxViewSec*.5);
   var start=Math.max(0,vs-pad),end=Math.min(TD||ve,ve+pad);
   pnsWindowPending={startSec:start,endSec:end,requestId:++pnsWindowRequestId};
   vscApi.postMessage({command:'calculatePnsWindow',requestId:pnsWindowPending.requestId,startSec:start,endSec:end,maxPoints:120000});
@@ -2215,11 +2380,19 @@ function requestPnsWindow(vs,ve){
 function pnsSeriesShown(vs,ve){
   if(!pnsData)return null;
   if(shouldRequestFinePnsWindow(vs,ve)&&pnsWindowCovers(pnsWindowData,vs,ve))return pnsWindowData;
-  return pnsData;
+  return pnsData.windowOnly?null:pnsData;
 }
 
 function pnsSeriesForView(vs,ve){
   if(!pnsData)return null;
+  if(pnsData.windowOnly){
+    var detailed=shouldRequestFinePnsWindow(vs,ve);
+    setViewerNotice('pnsCoarse',pnsWindowNotice(detailed));
+    if(detailed)requestPnsWindow(vs,ve);
+    var shown=pnsSeriesShown(vs,ve);
+    setViewerNotice('pnsThreshold',shown&&shown.ok===false?'PNS warning: predicted level reaches or exceeds 100% in the detailed view.':null);
+    return shown;
+  }
   if(shouldRequestFinePnsWindow(vs,ve)){
     requestPnsWindow(vs,ve);
     if(pnsWindowCovers(pnsWindowData,vs,ve)){setViewerNotice('pnsCoarse','Large sequence: full sequence uses bounded PNS; the current view is detailed.');return pnsWindowData;}
@@ -2230,208 +2403,9 @@ function pnsSeriesForView(vs,ve){
 
 /* ── Minimap ──────────────────────────────────────────────────────────── */
 var mmCanvas=document.getElementById('mmc'),mmCtx=mmCanvas.getContext('2d');
-/* Offscreen cache: static block bands rendered once, then blitted each frame.
- * Invalidated on data load or theme change. */
-var mmCache=null, mmCacheW=0, mmCacheDpr=0;
-
-/** (Re)build the offscreen minimap cache using ImageData pixel‑buffer rendering.
- *  Avoids O(blocks) canvas API calls — instead does one integer‑array pass
- *  per block and a single putImageData() at the end.  ~20× faster than fillRect. */
-function buildMinimapCache(){
-  mmCache=null;
-  if(!TD||TD<=0||!BL.length)return;
-  var dpr=window.devicePixelRatio||1;
-  var W=mmCanvas.width, H=mmCanvas.height;  // physical pixels
-  if(W<=0||H<=0)return;
-
-  var s=getComputedStyle(document.body);
-  var cssW=W/dpr, scM=cssW/TD;
-
-  // Parse theme colours → [r,g,b]
-  var rfRGB=parseHexRGB(s.getPropertyValue('--rf').trim());
-  var gxRGB=parseHexRGB(s.getPropertyValue('--gx').trim());
-  var gyRGB=parseHexRGB(s.getPropertyValue('--gy').trim());
-  var gzRGB=parseHexRGB(s.getPropertyValue('--gz').trim());
-  var adcRGB=parseHexRGB(s.getPropertyValue('--adc').trim());
-  var bgRGB=parseHexRGB(s.getPropertyValue('--trbg').trim());
-
-  // Band layout in physical pixels
-  var rfY0=0, rfY1=5*dpr;
-  var gY0=5*dpr, gH=2*dpr;
-  var aY0=11*dpr, aY1=H;
-
-  // ── Step 1: accumulate per‑pixel‑column counters ──
-  // For each pixel column we store a hit count per band (integer 0..255).
-  var pw=Math.max(1,Math.ceil(cssW));
-  var rfCnt=new Uint8Array(pw), adcCnt=new Uint8Array(pw);
-  var gxCnt=new Uint8Array(pw), gyCnt=new Uint8Array(pw), gzCnt=new Uint8Array(pw);
-
-  // Stride: for very large sequences, skip blocks that map to sub‑pixel positions
-  var stride=BL.length>20000?Math.floor(BL.length/15000):1;
-
-  for(var i=0;i<BL.length;i+=stride){
-    var b=BL[i];
-    var px0=Math.floor(b.s*scM), px1=Math.ceil((b.s+b.d)*scM);
-    if(px0>=pw)continue;
-    px0=Math.max(0,px0);px1=Math.min(pw,px1);
-
-    if(b.rf) for(var p=px0;p<px1;p++){if(rfCnt[p]<255)rfCnt[p]++;}
-    if(b.gx&&b.gx.ty!=='none') for(var p=px0;p<px1;p++){if(gxCnt[p]<255)gxCnt[p]++;}
-    if(b.gy&&b.gy.ty!=='none') for(var p=px0;p<px1;p++){if(gyCnt[p]<255)gyCnt[p]++;}
-    if(b.gz&&b.gz.ty!=='none') for(var p=px0;p<px1;p++){if(gzCnt[p]<255)gzCnt[p]++;}
-    if(b.adc) for(var p=px0;p<px1;p++){if(adcCnt[p]<255)adcCnt[p]++;}
-  }
-
-  // ── Step 2: build ImageData from counters ──
-  var imgData=new ImageData(W,H);
-  var d=imgData.data;
-  // Fill background first
-  for(var y=0;y<H;y++){
-    for(var x=0;x<W;x++){
-      var idx=(y*W+x)*4;
-      d[idx]=bgRGB[0];d[idx+1]=bgRGB[1];d[idx+2]=bgRGB[2];d[idx+3]=255;
-    }
-  }
-  // Overlay each band — alpha proportional to hit count, clamped
-  for(var px=0;px<pw;px++){
-    var x0=Math.floor(px*dpr), x1=Math.floor((px+1)*dpr);
-    if(x1<=x0)x1=x0+1;
-
-    // RF band
-    if(rfCnt[px]>0){
-      var a=Math.min(140,rfCnt[px]*55);
-      fillBand(d,W,x0,x1,rfY0,rfY1,rfRGB[0],rfRGB[1],rfRGB[2],a);
-    }
-    // Gx band
-    if(gxCnt[px]>0){
-      var a=Math.min(150,gxCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0,gY0+gH,gxRGB[0],gxRGB[1],gxRGB[2],a);
-    }
-    // Gy band
-    if(gyCnt[px]>0){
-      var a=Math.min(150,gyCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0+gH,gY0+2*gH,gyRGB[0],gyRGB[1],gyRGB[2],a);
-    }
-    // Gz band
-    if(gzCnt[px]>0){
-      var a=Math.min(150,gzCnt[px]*60);
-      fillBand(d,W,x0,x1,gY0+2*gH,gY0+3*gH,gzRGB[0],gzRGB[1],gzRGB[2],a);
-    }
-    // ADC band
-    if(adcCnt[px]>0){
-      var a=Math.min(130,adcCnt[px]*50);
-      fillBand(d,W,x0,x1,aY0,aY1,adcRGB[0],adcRGB[1],adcRGB[2],a);
-    }
-  }
-
-  // Write to offscreen canvas
-  var oc=document.createElement('canvas');
-  oc.width=W;oc.height=H;
-  oc.getContext('2d').putImageData(imgData,0,0);
-  mmCache=oc;mmCacheW=W;mmCacheDpr=dpr;
-}
-
-/** Fill a rectangular band in the ImageData buffer with alpha blending. */
-function fillBand(d,W,x0,x1,y0,y1,r,g,b,a){
-  for(var y=y0;y<y1;y++){
-    for(var x=x0;x<x1;x++){
-      var i=(y*W+x)*4;
-      var srcA=a/255, dstA=d[i+3]/255;
-      var outA=srcA+dstA*(1-srcA);
-      if(outA<0.001)continue;
-      d[i]  =(r*srcA+d[i]  *dstA*(1-srcA))/outA;
-      d[i+1]=(g*srcA+d[i+1]*dstA*(1-srcA))/outA;
-      d[i+2]=(b*srcA+d[i+2]*dstA*(1-srcA))/outA;
-      d[i+3]=Math.round(outA*255);
-    }
-  }
-}
-
-/** Parse a hex colour (#rrggbb or #rgb) to [r,g,b]. */
-function parseHexRGB(c){
-  if(!c||c[0]!=='#')return[128,128,128];
-  var h=c.substring(1);
-  if(h.length===3)h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2];
-  return[parseInt(h.substring(0,2),16),parseInt(h.substring(2,4),16),parseInt(h.substring(4,6),16)];
-}
-
-/** Fast per‑frame draw: blit cache + dynamic viewport highlight + TR lines + text. */
+var mmCache=null;
 function drawMinimap(){
-  var dpr=window.devicePixelRatio||1;
-  var W=mmCanvas.width/dpr, H=mmCanvas.height/dpr;
-  mmCtx.globalAlpha=1;  // reset — prevent stale alpha from previous draws
-  mmCtx.clearRect(0,0,W,H);
-  if(!TD||TD<=0)return;
-  var s=getComputedStyle(document.body);
-
-  // Rebuild cache when needed (data changed, theme changed, or DPR changed)
-  if(!mmCache||mmCacheW!==mmCanvas.width||mmCacheDpr!==dpr){
-    buildMinimapCache();
-  }
-
-  // ── Blit cached block bands ──
-  if(mmCache){
-    // The cache is built at device resolution while this context carries a
-    // scale(dpr) transform, so it must be given the CSS-pixel destination
-    // size.  Without it the cache draws dpr times too wide and only the
-    // leading 1/dpr of the sequence stays on the strip.
-    mmCtx.drawImage(mmCache,0,0,W,H);
-  }else{
-    mmCtx.fillStyle=s.getPropertyValue('--trbg').trim();mmCtx.fillRect(0,0,W,H);
-  }
-
-  if(!BL.length)return;
-  var scM=W/TD;
-
-  // ── TR boundary lines ──
-  if(seqTiming&&seqTiming.trTimeSec>0&&seqTiming.trCount>1){
-    mmCtx.strokeStyle=s.getPropertyValue('--fg').trim();
-    mmCtx.globalAlpha=0.10;mmCtx.lineWidth=0.4;
-    mmCtx.beginPath();
-    var trStep=Math.max(1,Math.ceil(seqTiming.trCount/Math.max(1,W)));
-    for(var tr=0;tr<=seqTiming.trCount;tr+=trStep){
-      var tx=tr*seqTiming.trTimeSec*scM;
-      if(tx<=W){mmCtx.moveTo(tx,0);mmCtx.lineTo(tx,H);}
-    }
-    mmCtx.stroke();mmCtx.globalAlpha=1;
-  }
-
-  // ── Viewport highlight ──
-  var mcW=mc.width/dpr;
-  var visibleDur = plotWidth() / Math.max(sc, 1e-12);
-  var vx0=ox*scM, vx1=(ox+visibleDur)*scM;
-  vx0=Math.max(0,vx0);vx1=Math.min(W,vx1);
-  var vw=Math.max(2,vx1-vx0);
-  // Subtle wash
-  mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.18;
-  mmCtx.fillRect(vx0,0,vw,H);
-  // Edge markers — only when viewport is not flush against the canvas edge
-  mmCtx.globalAlpha=0.45;
-  mmCtx.fillStyle=s.getPropertyValue('--adc').trim();
-  if(vx0>0.5)mmCtx.fillRect(vx0,0,1,H);
-  if(vx1<W-0.5)mmCtx.fillRect(vx1-1,0,1,H);
-  mmCtx.globalAlpha=1;
-
-  // ── Info text ──
-  var info='';
-  if(seqTiming){
-    if(seqTiming.trTimeSec>0)info+='TR='+fmtDur2(seqTiming.trTimeSec)+(seqTiming.hasExplicitTR?'':'~')+'  ';
-    if(seqTiming.teTimeSec>0)info+='TE='+fmtDur2(seqTiming.teTimeSec)+'  ';
-    if(seqTiming.trCount>1)info+=seqTiming.trCount+' TRs';
-  }
-  if(info){
-    mmCtx.fillStyle='rgba(0,0,0,0.35)';mmCtx.font='9px monospace';mmCtx.textAlign='left';
-    mmCtx.fillText(info,5,H-3);
-    mmCtx.fillStyle=s.getPropertyValue('--fg').trim();mmCtx.globalAlpha=0.9;
-    mmCtx.fillText(info,4,H-4);
-    mmCtx.globalAlpha=1;
-  }
-}
-
-function fmtDur2(s){
-  if(s>=1)return s.toFixed(2)+'s';
-  if(s>=0.001)return(s*1e3).toFixed(1)+'ms';
-  return(s*1e6).toFixed(0)+'\u00b5s';
+  mmCache=SeqEyesMinimap.draw(mmCtx,mmCache,BL,TD,seqTiming,ox,visibleDuration());
 }
 
 /* ── Canvas resize ────────────────────────────────────────────────────── */
@@ -2520,10 +2494,9 @@ function zoomAtCenter(zf){
 function fitToFirstTR(){
   if(!seqTiming||seqTiming.trTimeSec<=0){fit();return;}
   var w=mc.width/(window.devicePixelRatio||1);
-  // Show first TR with 10% padding on each side
-  var trDur=seqTiming.trTimeSec;
-  sc=(w-M.l-M.r)/(trDur*1.2);
-  ox=Math.max(0,-trDur*0.1);  // small negative offset for left padding
+  var view=initialRfView(BL,seqTiming.trTimeSec);
+  sc=(w-M.l-M.r)/view.duration;
+  ox=view.start;
   clampView();
 }
 
@@ -4723,8 +4696,8 @@ function sgLutCss(lut,normalized){
 
    Two canvases, deliberately:
      #sgImg  — the colourmapped matrix, built as ImageData and blitted with a
-               single putImageData (the technique buildMinimapCache uses;
-               roughly 20x faster than per-cell fillRect). Rebuilt only when
+               single putImageData (roughly 20x faster than per-cell
+               fillRect). Rebuilt only when
                the data, the colormap or the window/level change.
      #sgOvl  — axes, ticks, forbidden bands, marker, playhead, crosshair.
                Redrawn every frame during playback, which stays cheap because
@@ -12013,12 +11986,76 @@ function rfBandPositions(bands,axis){
     :fmtRfPosition(bands[0][4])+'\u2026'+fmtRfPosition(bands[bands.length-1][4]);
   return (axis||'s')+'='+positions+' mm';
 }
+function initialRfView(blocks,tr){
+  var first=blocks.find(function(b){return b.rf||b.gx||b.gy||b.gz||b.adc||b.trg;});
+  if(!first||first.s<tr*1.2)return {start:0,duration:tr*1.2};
+  var span=Math.max(tr,first.d);
+  return {start:Math.max(0,first.s-span*.1),duration:span*1.2};
+}
+
+var rfDetails={};
+function resetRfDetails(generation,context){
+  clearTimeout(rfDetails.timer);
+  if(rfDetails.worker)rfDetails.worker.terminate();
+  rfDetails={generation:generation,context:context,cache:new Map(),pending:new Set()};
+}
+
+function finishRfDetail(key,response){
+  var state=rfDetails;
+  if(!state.pending||!state.pending.delete(key))return;
+  state.cache.set(key,response);
+  if(state.cache.size>256)state.cache.delete(state.cache.keys().next().value);
+  if(state.key===key&&state.tooltip.style.display==='block')state.refresh();
+}
+
+// Wait for the pointer to settle before starting a potentially expensive pulse.
+function trackRfTooltip(block,tooltip,refresh){
+  var state=rfDetails,rf=block&&block.rf;
+  state.tooltip=tooltip;state.refresh=refresh;
+  var key=rf&&rf.deferred?rf.key:null;
+  if(state.key===key)return;
+  clearTimeout(state.timer);
+  state.key=key;
+  if(!key||state.cache.has(key)||state.pending.has(key))return;
+  state.timer=setTimeout(function(){
+    if(state!==rfDetails)return;
+    if(tooltip.style.display!=='block'){state.key=null;return;}
+    state.pending.add(key);
+    try{
+      if(!state.context){
+        vscApi.postMessage({command:'requestRfResponse',index:rf.index,key:key,sequenceGeneration:state.generation});
+        return;
+      }
+      if(!state.worker){
+        var url=URL.createObjectURL(new Blob([rfWorkerSource],{type:'text/javascript'}));
+        try{state.worker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+        state.worker.onmessage=function(e){
+          if(state===rfDetails)finishRfDetail(e.data.key,e.data.response);
+        };
+        state.worker.onerror=function(){
+          if(state!==rfDetails)return;
+          state.worker.terminate();state.worker=null;
+          state.pending.forEach(function(k){finishRfDetail(k,null);});
+        };
+      }
+      state.worker.postMessage({key:key,input:Pulseq.rfResponseInput(state.context,rf.index)});
+    }catch(err){finishRfDetail(key,null);}
+  },100);
+}
+
 /**
  * `rd` says how the bands were resolved: absent against a static frequency
  * offset, 'p' along the gradient played with the pulse (positions in `rx`),
  * 'u' under a gradient the analysis cannot represent, so areas only.
  */
 function rfResponseSummary(rf){
+  if(rf.deferred){
+    var cache=rfDetails.cache,key=rf.key;
+    if(!cache.has(key))return '  Analyzing RF…';
+    rf=cache.get(key);
+    cache.delete(key);cache.set(key,rf);
+    if(!rf)return '  RF response unavailable';
+  }
   var position=rf.rd==='p';
   var bands=(rf.rb||[]).filter(function(v){return v&&v.length>=4&&isFinite(v[0])&&isFinite(v[1])&&isFinite(v[2])&&isFinite(v[3])&&(!position||isFinite(v[4]));});
   var area0=fmtFlipAngle(rf.a0),use=(rf.u||'u').toLowerCase();
@@ -12049,6 +12086,7 @@ function showTooltipAt(cx,cy,ct){
   var ch=cH(),vc=visChannels(),vi2=Math.floor((cy-mc.getBoundingClientRect().top-M.t)/ch);
   if(vi2>=0&&vi2<vc.length){
     var found=findBlockAtTime(ct);
+    trackRfTooltip(found,tt,function(){showTooltipAt(cx,cy,ct);});
     var lines=[],rows=[];
     if(found){
       var blockDt=Math.max(0,Math.min(found.d,ct-found.s));
@@ -12077,11 +12115,12 @@ function showTooltipAt(cx,cy,ct){
   tt.style.display='none';
 }
 
-function findBlockAtTime(t){
-  var lo=0,hi=BL.length;
-  while(lo<hi){var mid=(lo+hi)>>1;if(BL[mid].s+BL[mid].d<t)lo=mid+1;else hi=mid;}
-  for(var i=lo;i<Math.min(BL.length,lo+2);i++){
-    if(t>=BL[i].s&&t<=BL[i].s+BL[i].d)return BL[i];
+function findBlockAtTime(t,blocks){
+  blocks=blocks||BL;
+  var lo=0,hi=blocks.length;
+  while(lo<hi){var mid=(lo+hi)>>1;if(blocks[mid].s+blocks[mid].d<t)lo=mid+1;else hi=mid;}
+  for(var i=lo;i<Math.min(blocks.length,lo+2);i++){
+    if(t>=blocks[i].s&&t<=blocks[i].s+blocks[i].d)return blocks[i];
   }
   return null;
 }
@@ -12166,18 +12205,8 @@ mmCanvas.addEventListener('touchmove',function(e){
 mmCanvas.addEventListener('touchend',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 mmCanvas.addEventListener('touchcancel',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 
-function scrollMinimapToTouch(touch){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=touch.clientX-r.left,W=mmCanvas.width/dpr;
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=(mc.width/dpr-M.l-M.r)/sc;
-  var viewCenter=frac*TD;
-  ox=viewCenter-vsWidth/2;
-  clampView();
-  draw();if(typeof drawKs==='function')drawKs();drawMinimap();
-}
+function scrollMinimapToTouch(touch){scrollMinimapToMouse(touch);}
 
-/* ── Old mouse minimap ────────────────────────────────────────────── */
 mmCanvas.addEventListener('wheel',function(e){
   e.preventDefault();
   var zf=wheelZoomFactor(e,WHEEL_ZOOM_NOTCH,WHEEL_ZOOM_MAX_STEP);
@@ -12185,16 +12214,9 @@ mmCanvas.addEventListener('wheel',function(e){
 },{passive:false});
 
 function scrollMinimapToMouse(e){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=e.clientX-r.left;  // CSS pixels — e.clientX and r.left are both CSS
-  var W=mmCanvas.width/dpr;  // physical → CSS pixels
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=visibleDuration();
-  // Align viewport CENTER to mouse, not left edge
-  var viewCenter=frac*TD;
-  ox=viewCenter-vsWidth/2;
+  ox=SeqEyesMinimap.offsetAt(mmCanvas,e.clientX,TD,visibleDuration());
   clampView();
-  draw();if(typeof drawKs==='function')drawKs();drawMinimap();
+  draw();drawKs();drawMinimap();
 }
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */

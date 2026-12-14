@@ -85,7 +85,9 @@ Panel 4 plays a violin melody encoded as a ZTE sequence.</sub></p>
 1. **First-order moment (M1).** Click **M1x**, **M1y** or **M1z** in the legend to calculate M1 on that axis, for
    example to check that flow compensation nulls M1 at TE.
 2. **PNS.** **Load ASC (PNS/Acoustic)** reads your scanner's ASC profile. SeqEyes predicts PNS X / Y / Z / Norm with
-   the SAFE model, and values of 100 % or more are flagged.
+   the SAFE model, and values of 100 % or more are flagged. For sequences longer than 12 million gradient raster
+   samples (120 seconds at 10 µs), zoom in to calculate PNS for the visible window. In this mode SeqEyes
+   performs no full-sequence PNS check, including when it restores a saved ASC profile.
 3. **Spectrogram with resonance bands.** Click **K-Space / Spectrum** twice to open the gradient spectrogram of the
    visible window. The profile's forbidden bands are drawn over it, so a readout inside a band stands out.
 4. **Sound simulation.** **▶** in the spectrogram panel plays the simulated gradient sound with a synchronized
@@ -114,6 +116,7 @@ offline (NUFFT); the in-app reconstruction is Cartesian.</sub></p>
    real, imaginary or dB, an FFT along any axis, and hovering a raw sample marks its time on the sequence timeline.
 4. **Export raw data.** **Export…** writes ISMRMRD (`.h5` or stream), NumPy (`.npz`) or the current view as PNG.
 
+- **Inspect long RF trains.** For sequences with many distinct pulses or long saturation trains, SeqEyes displays the waveforms first. Hover over a pulse to calculate its RF response. If a long opening delay would leave the first view empty, the viewer starts near the first active block. The delay remains accessible on the timeline.
 - **Evaluate RF pulses.** The **RF pulses** tab plots each pulse's tip angle, |Mxy| and Mz across z, or against
   off-resonance, for slice-selective, multiband, adiabatic and fat-saturation pulses alike, as soon as a sequence is
   open.

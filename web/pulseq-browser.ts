@@ -9,7 +9,7 @@ import { version } from '../package.json';
 export const PACKAGE_VERSION: string = version;
 export { parseSequenceText } from '../src/pulseq/reader';
 export { hasPulseqBinaryMagic, parseSequenceBinary, parseSequenceBytes } from '../src/pulseq/sequenceReader';
-export { createSequenceDecodeContext, decodeAllBlocks, decodeBlockRange, getTotalDuration } from '../src/pulseq/decoder';
+export { createSequenceDecodeContext, createDisplayDecodeContext, rfResponseInput, decodeAllBlocks, decodeBlockRange, getTotalDuration } from '../src/pulseq/decoder';
 export { packSequenceBlocks } from '../src/editor/blockTransport';
 // The standalone viewer asks this one function which regime a window gets, so
 // the constants, counters, packers and envelope builders behind that decision
@@ -46,9 +46,10 @@ export {
     resamplePhysicalGradients,
     rotateGradient,
 } from '../src/pulseq/physicalGradients';
-export { selectM1WindowBlocks, selectPnsWindowBlocks } from '../src/pulseq/derivedWindow';
+export { calculatePnsWindow, selectM1WindowBlocks, selectPnsWindowBlocks } from '../src/pulseq/derivedWindow';
 export {
     derivedDetailViewLimitSec,
+    pnsNeedsWindow,
     estimateDerivedCost,
     estimateKspaceCost,
     estimateKspacePeakMemoryBytes,

@@ -8,8 +8,8 @@
 
    Two canvases, deliberately:
      #sgImg  — the colourmapped matrix, built as ImageData and blitted with a
-               single putImageData (the technique buildMinimapCache uses;
-               roughly 20x faster than per-cell fillRect). Rebuilt only when
+               single putImageData (roughly 20x faster than per-cell
+               fillRect). Rebuilt only when
                the data, the colormap or the window/level change.
      #sgOvl  — axes, ticks, forbidden bands, marker, playhead, crosshair.
                Redrawn every frame during playback, which stays cheap because

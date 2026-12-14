@@ -15,6 +15,8 @@ import {
   shownRows, touch, viewStart,
 } from './channel-order-helpers';
 import { sliceOffsetSequence } from './rf-slice';
+import { saturationTrain } from '../pulseq/cestFixture';
+import { expectTimedOverview, sparseOverviewSequence } from './minimap';
 
 interface DebugState {
   blocks: number;
@@ -91,6 +93,86 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => {
   expect(consoleFailures.get(page) ?? []).toEqual([]);
+});
+
+test('bounds the RF tooltip cache and clears it between sequences', async ({ page }) => {
+  await page.goto('/?debug=1');
+  const result = await page.evaluate(() => {
+    const viewer = window as unknown as {
+      resetRfDetails(generation: number, context: null): void;
+      finishRfDetail(key: string, response: object): void;
+      rfResponseSummary(rf: object): string;
+      rfDetails: { pending: Set<string>; cache: Map<string, object> };
+    };
+    viewer.resetRfDetails(1, null);
+    const { pending, cache } = viewer.rfDetails;
+    for (let i = 0; i <= 256; i++) {
+      if (i === 256) viewer.rfResponseSummary({ deferred: true, key: '0' });
+      pending.add(String(i));
+      viewer.finishRfDetail(String(i), { a0: 90, rb: [] });
+    }
+    viewer.resetRfDetails(2, null);
+    return [cache.size, cache.has('0'), cache.has('1'), viewer.rfDetails.cache.size];
+  });
+  expect(result).toEqual([256, true, false, 0]);
+});
+
+test('a remembered ASC keeps a long sequence responsive after Ready and a drop loads it once', async ({ page }) => {
+  await loadViewer(page, fixtures.gre);
+  await page.locator('#ascInput').setInputFiles(resolve('test/asc/synthetic_combined.asc'));
+  await expect(page.locator('#pnsBtn')).toHaveText('ASC: synthetic_combined');
+  await page.reload();
+  await expect(page.locator('#pnsBtn')).toHaveText('ASC: synthetic_combined');
+  // A long gap between gradients forces a large raster even with only 42 blocks.
+  const text = saturationTrain().replace('3 5000 2 0 0 1 0 0', '3 740000000 2 0 0 1 0 0');
+  await page.evaluate(source => {
+    const viewer = window as unknown as {
+      Pulseq: { packSequenceBlocks: (...args: unknown[]) => unknown };
+      packedCount: number;
+    };
+    const original = viewer.Pulseq;
+    viewer.packedCount = 0;
+    viewer.Pulseq = {
+      ...original,
+      packSequenceBlocks(...args) {
+        viewer.packedCount++;
+        return original.packSequenceBlocks(...args);
+      },
+      ...{
+        calculatePnsCoarse() { throw new Error('Unexpected whole-sequence PNS'); },
+        decodeAllBlocks() { throw new Error('Unexpected full decode'); },
+      },
+    };
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([source], 'long.seq'));
+    document.querySelector('#dropZone')!.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+  }, text);
+  await expect.poll(async () => (await debugState(page)).blocks).toBe(42);
+  await expect(page.locator('#poverlay')).toBeHidden();
+  await expect(page.locator('#splash')).toBeHidden();
+  expect((await debugState(page)).totalDuration).toBeGreaterThan(7400);
+  await expect.poll(() => page.evaluate(() => (window.__seqeyesDebug as unknown as {
+    pnsTooltipLineAt(t: number): string | null;
+  }).pnsTooltipLineAt(12.025))).toContain('PNS:');
+  expect(await page.evaluate(() => (window as unknown as { packedCount: number }).packedCount)).toBe(1);
+  expect((await debugState(page)).notices.join(' ')).toContain('No full-sequence PNS check');
+  await page.evaluate(() => window.__seqeyesDebug.setView(0, 7400));
+  await expect.poll(async () => (await debugState(page)).notices.join(' ')).toContain('Zoom in to see local PNS');
+  await expectCanvasVaried(page.locator('#mc'));
+});
+
+test('opens at the first saturation pulse and resolves its RF response in a worker', async ({ page }) => {
+  await page.goto('/?debug=1');
+  await page.locator('#seqFileInput').setInputFiles({
+    name: 'saturation.seq', mimeType: 'text/plain', buffer: Buffer.from(saturationTrain()),
+  });
+  await expect.poll(async () => (await debugState(page)).blocks).toBe(42);
+  const state = await debugState(page);
+  expect(state.offset).toBeCloseTo(11.995, 4);
+  expect(state.notices.join(' ')).toContain('on demand');
+  const box = (await page.locator('#mc').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+  await expect(page.locator('#tt')).toContainText('θz');
 });
 
 test('renders GRE waveform, minimap, k-space panel, and enables export', async ({ page }) => {
@@ -1542,14 +1624,27 @@ test('replaces coarse M1 with budgeted viewport detail when TR metadata is unava
   }).toContain('current view is detailed');
 });
 
-/**
- * This lane keeps its own copy of the minimap renderer, and it carried the same
- * defect: the block cache is built at device resolution but was blitted without
- * a destination size into a context already scaled by dpr, so above dpr 1 it
- * drew the cache dpr times too wide and the tail of the sequence fell off the
- * strip.  Only the viewport band stayed correct, which is what made the two
- * disagree.
- */
+test.describe('minimap at fractional scaling', () => {
+  test.use({ deviceScaleFactor: 1.25, viewport: { width: 1283, height: 800 } });
+
+  test('shows isolated events at their delayed times and tracks a narrow view', async ({ page }) => {
+    await page.goto('/?debug=1');
+    await page.locator('#fileInput').setInputFiles({
+      name: 'sparse.seq', mimeType: 'text/plain', buffer: Buffer.from(sparseOverviewSequence()),
+    });
+    await expect.poll(async () => (await debugState(page)).blocks).toBe(30000);
+    await page.evaluate(() => window.__seqeyesDebug.setView(0, 0.00002));
+    await expectTimedOverview(page);
+    const strip = page.locator('#mmc');
+    const box = (await strip.boundingBox())!;
+    const x = Math.floor(box.x + 0.77 * box.width);
+    await page.mouse.click(x, box.y + 5);
+    const view = await debugState(page);
+    const center = (view.offset + view.visibleDuration / 2) / view.totalDuration;
+    expect(center).toBeCloseTo((x - box.x) / box.width, 8);
+  });
+});
+
 test.describe('minimap block cache at high DPI', () => {
   test.use({ deviceScaleFactor: 2 });
 

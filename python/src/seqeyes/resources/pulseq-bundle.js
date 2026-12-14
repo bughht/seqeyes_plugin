@@ -37,11 +37,13 @@ var Pulseq = (() => {
     calculateM1Coarse: () => calculateM1Coarse,
     calculatePns: () => calculatePns,
     calculatePnsCoarse: () => calculatePnsCoarse,
+    calculatePnsWindow: () => calculatePnsWindow,
     computeGradSpectrumParity: () => computeGradSpectrumParity,
     computeGradientSpectrogram: () => computeGradientSpectrogram,
     computeGradientSpectrumAverage: () => computeGradientSpectrumAverage,
     computeGradientSpectrumSlice: () => computeGradientSpectrumSlice,
     countBandsOutsideRange: () => countBandsOutsideRange,
+    createDisplayDecodeContext: () => createDisplayDecodeContext,
     createSequenceDecodeContext: () => createSequenceDecodeContext,
     decodeAllBlocks: () => decodeAllBlocks,
     decodeBlockRange: () => decodeBlockRange,
@@ -77,8 +79,10 @@ var Pulseq = (() => {
     parseSequenceBytes: () => parseSequenceBytes,
     parseSequenceText: () => parseSequenceText,
     physicalGradientValueAt: () => physicalGradientValueAt,
+    pnsNeedsWindow: () => pnsNeedsWindow,
     resamplePhysicalGradients: () => resamplePhysicalGradients,
     resolveSpectrogramParams: () => resolveSpectrogramParams,
+    rfResponseInput: () => rfResponseInput,
     rotateGradient: () => rotateGradient,
     safePnsModel: () => safePnsModel,
     selectM1WindowBlocks: () => selectM1WindowBlocks,
@@ -90,7 +94,7 @@ var Pulseq = (() => {
   });
 
   // package.json
-  var version = "0.4.3";
+  var version = "0.4.4";
 
   // src/pulseq/decompressor.ts
   function decompressShape(compressed, numSamples) {
@@ -1534,6 +1538,324 @@ var Pulseq = (() => {
     return DEFAULT_B0_T;
   }
 
+  // src/pulseq/rfWaveform.ts
+  function rasterCellCount(shapes) {
+    if (!shapes.timeShape) {
+      return Math.min(shapes.magnitude.length, shapes.phaseCycles?.length ?? shapes.magnitude.length);
+    }
+    const count = breakpointCount(shapes);
+    if (count < 2) return count;
+    const span = (shapes.timeShape[count - 1] - shapes.timeShape[0]) * shapes.raster;
+    return Math.max(1, Math.round(span / shapes.raster));
+  }
+  function forEachRasterCell(shapes, visit) {
+    const { raster, magnitude, phaseCycles, timeShape } = shapes;
+    if (!timeShape) {
+      const count2 = rasterCellCount(shapes);
+      for (let i = 0; i < count2; i++) visit(i * raster, raster, magnitude[i], phaseCycles ? phaseCycles[i] : 0);
+      return;
+    }
+    const points = breakpointCount(shapes);
+    if (points < 2) return;
+    const first = timeShape[0] * raster;
+    const last = timeShape[points - 1] * raster;
+    const count = Math.max(1, Math.round((last - first) / raster));
+    const width = (last - first) / count;
+    let k = 0;
+    for (let i = 0; i < count; i++) {
+      const start = first + i * width;
+      const mid = start + 0.5 * width;
+      while (k + 1 < points - 1 && timeShape[k + 1] * raster <= mid) k++;
+      const t0 = timeShape[k] * raster;
+      const t1 = timeShape[k + 1] * raster;
+      const u = t1 > t0 ? (mid - t0) / (t1 - t0) : 0;
+      const m0 = magnitude[k];
+      const m1 = magnitude[k + 1];
+      const phase = phaseCycles ? interpolatePhaseCycles(phaseCycles[k], phaseCycles[k + 1], m0, m1, u) : 0;
+      visit(start, width, m0 + u * (m1 - m0), phase);
+    }
+  }
+  function interpolatePhaseCycles(p0, p1, m0, m1, u) {
+    if (m0 === 0) return p1;
+    if (m1 === 0) return p0;
+    const delta = p1 - p0;
+    let arc = delta - Math.round(delta);
+    if (Math.abs(arc) === 0.5) arc = Math.sign(delta) * 0.5;
+    return p0 + u * arc;
+  }
+  function rasterCellsFromShapes(shapes) {
+    const cells = allocate(rasterCellCount(shapes), !shapes.timeShape);
+    let i = 0;
+    forEachRasterCell(shapes, (start, width, magnitude, phase) => {
+      cells.start[i] = start;
+      cells.width[i] = width;
+      cells.magnitude[i] = magnitude;
+      cells.phaseCycles[i] = phase;
+      i++;
+    });
+    return cells;
+  }
+  function detectPtxTimeShapeChannels(timeShape) {
+    const n = timeShape.length;
+    if (n < 2) return 0;
+    const first = timeShape[0];
+    let repeats = 0;
+    for (let i = 0; i < n; i++) {
+      if (timeShape[i] === first) repeats++;
+    }
+    if (repeats < 2 || n % repeats !== 0) return 0;
+    const perChannel = n / repeats;
+    for (let channel = 1; channel < repeats; channel++) {
+      const offset = channel * perChannel;
+      for (let i = 0; i < perChannel; i++) {
+        if (timeShape[offset + i] !== timeShape[i]) return 0;
+      }
+    }
+    return repeats;
+  }
+  function rfShapeArrays(rf, seq) {
+    const magnitude = seq.shapes.get(rf.magShapeId)?.samples;
+    if (!magnitude || magnitude.length < 1) return null;
+    const phase = rf.phaseShapeId > 0 ? seq.shapes.get(rf.phaseShapeId)?.samples ?? null : null;
+    let time = rf.timeShapeId > 0 ? seq.shapes.get(rf.timeShapeId)?.samples ?? null : null;
+    if (time) {
+      const channels = detectPtxTimeShapeChannels(time);
+      if (channels > 1) time = time.subarray(0, time.length / channels);
+    }
+    return { raster: seq.rasterTimes.rfRaster, magnitude, phaseCycles: phase, timeShape: time };
+  }
+  function breakpointCount(shapes) {
+    return Math.min(
+      shapes.magnitude.length,
+      shapes.phaseCycles?.length ?? shapes.magnitude.length,
+      shapes.timeShape?.length ?? shapes.magnitude.length
+    );
+  }
+  function allocate(count, uniform) {
+    return {
+      count,
+      start: new Float64Array(count),
+      width: new Float64Array(count),
+      magnitude: new Float64Array(count),
+      phaseCycles: new Float64Array(count),
+      uniform
+    };
+  }
+
+  // src/pulseq/computeBudget.ts
+  var INTERACTIVE_COMPUTE_LIMITS = Object.freeze({
+    rfResponseCells: 2e6,
+    rfResponseEvents: 2e3,
+    kspaceRasterSamples: 12e6,
+    kspaceAdcSamples: 8e6,
+    kspaceGridCandidates: 18e6,
+    derivedRasterSamples: 2e6,
+    // A coarse PNS plot still filters every raster sample on the host thread.
+    // Bound that work separately from the number of points sent to the plot.
+    pnsOverviewRasterSamples: 12e6,
+    /**
+     * Ceiling on the display samples one sequence load may carry to the VS Code
+     * webview, counted as (time, amplitude) pairs across every RF and gradient
+     * waveform. At 12 bytes per pair this bounds the shared binary buffers at
+     * roughly 137 MiB in the extension host and again in the renderer.
+     * Per-waveform detail is reduced uniformly once a sequence would exceed it,
+     * because the alternative is an allocation neither process can satisfy.
+     */
+    displayTransportSamples: 12e6,
+    /**
+     * Gradient spectrogram ceilings. Unlike k-space these are never offered
+     * as a dangerous override: the spectrogram is scoped to the visible
+     * window, so the remedy is always "zoom in" rather than "risk the host".
+     */
+    spectrogramColumns: 1024,
+    spectrogramFftPoints: 16384,
+    spectrogramTotalCells: 4e6,
+    spectrogramInputSamples: 8e6,
+    /** About 61.2 s of stereo audio at 44.1 kHz. */
+    audioSamples: 54e5
+  });
+  var KSPACE_CONFIRMATION_MEMORY_BYTES = 1024 ** 3;
+  function pnsNeedsWindow(totalDurationSec, gradientRaster) {
+    return gradientRaster > 0 && totalDurationSec > INTERACTIVE_COMPUTE_LIMITS.pnsOverviewRasterSamples * gradientRaster;
+  }
+  function rfResponseKey(block) {
+    return [block.rfId, block.gxId, block.gyId, block.gzId].join(":");
+  }
+  function deferRfResponses(seq) {
+    const keys = /* @__PURE__ */ new Set();
+    let cells = 0;
+    for (const block of seq.blocks) {
+      if (!block.rfId) continue;
+      const rf = seq.rfs.get(block.rfId);
+      if (!rf) continue;
+      const key = rfResponseKey(block);
+      if (keys.has(key)) continue;
+      keys.add(key);
+      const shapes = rfShapeArrays(rf, seq);
+      if (shapes) cells += rasterCellCount(shapes);
+      if (cells > INTERACTIVE_COMPUTE_LIMITS.rfResponseCells || keys.size > INTERACTIVE_COMPUTE_LIMITS.rfResponseEvents) return true;
+    }
+    return false;
+  }
+  function derivedDetailViewLimitSec(gradientRaster, trTimeSec, maxRasterSamples = INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples) {
+    if (!(gradientRaster > 0) || !(maxRasterSamples > 0)) return 0;
+    const sampleLimitedDuration = maxRasterSamples * gradientRaster / 2;
+    if (!(trTimeSec > 0)) return sampleLimitedDuration;
+    return Math.min(sampleLimitedDuration, trTimeSec * 100.5);
+  }
+  function estimateKspaceCost(blocks, gradientRaster, totalDuration) {
+    let adcSamples = 0;
+    let gradientSupportPoints = 0;
+    let rfSupportPoints = 0;
+    for (const block of blocks) {
+      if (block.adc?.numSamples && block.adc.numSamples > 0) {
+        adcSamples += block.adc.numSamples;
+      }
+      for (const gradient of [block.gx, block.gy, block.gz]) {
+        if (gradient && gradient.type !== "none" && gradient.timePoints.length >= 2) {
+          gradientSupportPoints += 2;
+        }
+      }
+      if (block.rf) rfSupportPoints += block.rf.use === "r" ? 2 : 3;
+    }
+    const rasterSamples = gradientRaster > 0 && totalDuration > 0 ? Math.max(2, Math.round(totalDuration / gradientRaster) + 1) : 0;
+    const gridCandidatePoints = rasterSamples + adcSamples + gradientSupportPoints + rfSupportPoints + 2;
+    return { rasterSamples, adcSamples, gridCandidatePoints };
+  }
+  function estimateSequenceKspaceCost(seq, totalDuration) {
+    let adcSamples = 0;
+    let gradientSupportPoints = 0;
+    let rfSupportPoints = 0;
+    const rfUses = classifyRfUses(seq);
+    for (let index = 0; index < seq.blocks.length; index++) {
+      const block = seq.blocks[index];
+      const adc = block.adcId > 0 ? seq.adcs.get(block.adcId) : void 0;
+      if (adc?.numSamples && adc.numSamples > 0) adcSamples += adc.numSamples;
+      for (const id of [block.gxId, block.gyId, block.gzId]) {
+        if (id > 0 && (seq.trapGrads.has(id) || seq.arbitraryGrads.has(id))) {
+          gradientSupportPoints += 2;
+        }
+      }
+      if (block.rfId > 0 && seq.rfs.has(block.rfId)) {
+        rfSupportPoints += rfUses[index] === "r" ? 2 : 3;
+      }
+    }
+    const rasterSamples = seq.rasterTimes.gradientRaster > 0 && totalDuration > 0 ? Math.max(2, Math.round(totalDuration / seq.rasterTimes.gradientRaster) + 1) : 0;
+    return {
+      rasterSamples,
+      adcSamples,
+      gridCandidatePoints: rasterSamples + adcSamples + gradientSupportPoints + rfSupportPoints + 2
+    };
+  }
+  function estimateKspacePeakMemoryBytes(estimate) {
+    const gridBytes = Math.max(0, estimate.gridCandidatePoints) * 1;
+    const adcAndTransferBytes = Math.max(0, estimate.adcSamples) * 43;
+    const fixedOverheadBytes = 2 * 1024 * 1024;
+    return Math.ceil(Math.min(
+      Number.MAX_SAFE_INTEGER,
+      (gridBytes + adcAndTransferBytes) * 1.25 + fixedOverheadBytes
+    ));
+  }
+  function kspaceExceedsInteractiveBudget(estimate) {
+    return estimate.rasterSamples > INTERACTIVE_COMPUTE_LIMITS.kspaceRasterSamples || estimate.adcSamples > INTERACTIVE_COMPUTE_LIMITS.kspaceAdcSamples || estimate.gridCandidatePoints > INTERACTIVE_COMPUTE_LIMITS.kspaceGridCandidates || estimateKspacePeakMemoryBytes(estimate) >= KSPACE_CONFIRMATION_MEMORY_BYTES;
+  }
+  function estimateDerivedCost(blocks, gradientRaster) {
+    let firstGradientTime = Infinity;
+    let lastGradientTime = -Infinity;
+    for (const block of blocks) {
+      for (const gradient of [block.gx, block.gy, block.gz]) {
+        const times = gradient?.timePoints;
+        if (!times?.length) continue;
+        const first = times[0];
+        const last = times[times.length - 1];
+        if (Number.isFinite(first) && first < firstGradientTime) firstGradientTime = first;
+        if (Number.isFinite(last) && last > lastGradientTime) lastGradientTime = last;
+      }
+    }
+    if (!Number.isFinite(firstGradientTime) || !Number.isFinite(lastGradientTime) || lastGradientTime < firstGradientTime || gradientRaster <= 0) {
+      return { rasterSamples: 0, firstGradientTime: null, lastGradientTime: null };
+    }
+    const span = lastGradientTime - firstGradientTime;
+    let rasterSamples = Math.max(1, Math.floor(span / gradientRaster) + 1);
+    const finalRasterTime = firstGradientTime + (rasterSamples - 1) * gradientRaster;
+    if (finalRasterTime < lastGradientTime - 1e-15) rasterSamples++;
+    return { rasterSamples, firstGradientTime, lastGradientTime };
+  }
+  function formatSampleCount(value) {
+    if (value >= 1e6) return `${(value / 1e6).toFixed(1)} million`;
+    if (value >= 1e3) return `${(value / 1e3).toFixed(1)} thousand`;
+    return String(value);
+  }
+  function formatMemorySize(bytes) {
+    const safeBytes = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
+    const kib = 1024;
+    const mib = kib * 1024;
+    const gib = mib * 1024;
+    if (safeBytes >= gib) {
+      const value = safeBytes / gib;
+      return `${value.toFixed(value >= 10 ? 0 : 1)} GiB`;
+    }
+    if (safeBytes >= mib) {
+      const value = safeBytes / mib;
+      return `${value.toFixed(value >= 10 ? 0 : 1)} MiB`;
+    }
+    if (safeBytes >= kib) return `${(safeBytes / kib).toFixed(1)} KiB`;
+    return `${Math.round(safeBytes)} bytes`;
+  }
+  function estimateSpectrogramCost(input) {
+    const span = Math.max(0, (Number.isFinite(input.endSec) ? input.endSec : 0) - (Number.isFinite(input.startSec) ? input.startSec : 0));
+    const raster = input.gradientRaster > 0 ? input.gradientRaster : 1e-5;
+    const inputSamples = Math.max(1, Math.floor(span / raster) + 1);
+    const sampleRate = 1 / raster;
+    const fMax = input.fMaxHz > 0 ? input.fMaxHz : 3e3;
+    const decimationFactor = Math.max(1, Math.floor(sampleRate / (2.5 * fMax)));
+    const decimatedSamples = Math.floor((inputSamples - 1) / decimationFactor) + 1;
+    const windowSamples = input.windowSamples > 0 ? input.windowSamples : 512;
+    const overlap = Number.isFinite(input.overlap) ? Math.min(0.95, Math.max(0, input.overlap)) : 0.75;
+    const hop = Math.max(1, Math.round(windowSamples * (1 - overlap)));
+    const naturalColumns = Math.max(1, Math.floor((decimatedSamples - windowSamples) / hop) + 1);
+    const targetColumns = input.targetColumns > 0 ? input.targetColumns : 256;
+    const columns = Math.min(naturalColumns, targetColumns, INTERACTIVE_COMPUTE_LIMITS.spectrogramColumns);
+    const oversample = input.oversample > 0 ? input.oversample : 3;
+    let fftPoints = 1;
+    while (fftPoints < windowSamples * oversample) fftPoints *= 2;
+    const bins = fftPoints / 2 + 1;
+    return {
+      inputSamples,
+      decimatedSamples,
+      columns,
+      fftPoints,
+      totalCells: columns * bins * (input.includeRf ? 7 : 4),
+      decimationFactor
+    };
+  }
+  function spectrogramBudgetRefusal(estimate) {
+    if (estimate.inputSamples > INTERACTIVE_COMPUTE_LIMITS.spectrogramInputSamples) {
+      return `Zoom in to compute the spectrogram: the visible window needs ${formatSampleCount(estimate.inputSamples)} gradient samples.`;
+    }
+    if (estimate.totalCells > INTERACTIVE_COMPUTE_LIMITS.spectrogramTotalCells) {
+      return `Zoom in or widen the frequency resolution: this spectrogram would need ${formatSampleCount(estimate.totalCells)} cells.`;
+    }
+    if (estimate.fftPoints > INTERACTIVE_COMPUTE_LIMITS.spectrogramFftPoints) {
+      return `Reduce the window length or zero-padding: a ${estimate.fftPoints}-point FFT exceeds the interactive limit.`;
+    }
+    return null;
+  }
+  function estimateAudioCost(startSec, endSec, sampleRate) {
+    const fs = sampleRate > 0 ? sampleRate : 44100;
+    const durationSec = Math.max(0, (Number.isFinite(endSec) ? endSec : 0) - (Number.isFinite(startSec) ? startSec : 0));
+    const frames = Math.floor(durationSec * fs + 1e-9) + 1;
+    return { sampleRate: fs, frames, totalSamples: frames * 2, durationSec };
+  }
+  function audioBudgetRefusal(estimate) {
+    if (estimate.totalSamples > INTERACTIVE_COMPUTE_LIMITS.audioSamples) {
+      const maxDurationSec = (INTERACTIVE_COMPUTE_LIMITS.audioSamples / 2 - 1) / estimate.sampleRate;
+      const rawBufferBytes = INTERACTIVE_COMPUTE_LIMITS.audioSamples * Float32Array.BYTES_PER_ELEMENT;
+      return `The visible window is ${estimate.durationSec.toFixed(1)} s of audio, beyond the ${maxDurationSec.toFixed(1)} s interactive limit (${formatMemorySize(rawBufferBytes)} of stereo samples before browser audio copies). Zoom in or play a bounded preview.`;
+    }
+    return null;
+  }
+
   // src/pulseq/fft.ts
   var twiddleCache = /* @__PURE__ */ new Map();
   var hannCache = /* @__PURE__ */ new Map();
@@ -1650,110 +1972,6 @@ var Pulseq = (() => {
     let sum = 0;
     for (let i = 0; i < w.length; i++) sum += w[i];
     return sum;
-  }
-
-  // src/pulseq/rfWaveform.ts
-  function rasterCellCount(shapes) {
-    if (!shapes.timeShape) {
-      return Math.min(shapes.magnitude.length, shapes.phaseCycles?.length ?? shapes.magnitude.length);
-    }
-    const count = breakpointCount(shapes);
-    if (count < 2) return count;
-    const span = (shapes.timeShape[count - 1] - shapes.timeShape[0]) * shapes.raster;
-    return Math.max(1, Math.round(span / shapes.raster));
-  }
-  function forEachRasterCell(shapes, visit) {
-    const { raster, magnitude, phaseCycles, timeShape } = shapes;
-    if (!timeShape) {
-      const count2 = rasterCellCount(shapes);
-      for (let i = 0; i < count2; i++) visit(i * raster, raster, magnitude[i], phaseCycles ? phaseCycles[i] : 0);
-      return;
-    }
-    const points = breakpointCount(shapes);
-    if (points < 2) return;
-    const first = timeShape[0] * raster;
-    const last = timeShape[points - 1] * raster;
-    const count = Math.max(1, Math.round((last - first) / raster));
-    const width = (last - first) / count;
-    let k = 0;
-    for (let i = 0; i < count; i++) {
-      const start = first + i * width;
-      const mid = start + 0.5 * width;
-      while (k + 1 < points - 1 && timeShape[k + 1] * raster <= mid) k++;
-      const t0 = timeShape[k] * raster;
-      const t1 = timeShape[k + 1] * raster;
-      const u = t1 > t0 ? (mid - t0) / (t1 - t0) : 0;
-      const m0 = magnitude[k];
-      const m1 = magnitude[k + 1];
-      const phase = phaseCycles ? interpolatePhaseCycles(phaseCycles[k], phaseCycles[k + 1], m0, m1, u) : 0;
-      visit(start, width, m0 + u * (m1 - m0), phase);
-    }
-  }
-  function interpolatePhaseCycles(p0, p1, m0, m1, u) {
-    if (m0 === 0) return p1;
-    if (m1 === 0) return p0;
-    const delta = p1 - p0;
-    let arc = delta - Math.round(delta);
-    if (Math.abs(arc) === 0.5) arc = Math.sign(delta) * 0.5;
-    return p0 + u * arc;
-  }
-  function rasterCellsFromShapes(shapes) {
-    const cells = allocate(rasterCellCount(shapes), !shapes.timeShape);
-    let i = 0;
-    forEachRasterCell(shapes, (start, width, magnitude, phase) => {
-      cells.start[i] = start;
-      cells.width[i] = width;
-      cells.magnitude[i] = magnitude;
-      cells.phaseCycles[i] = phase;
-      i++;
-    });
-    return cells;
-  }
-  function detectPtxTimeShapeChannels(timeShape) {
-    const n = timeShape.length;
-    if (n < 2) return 0;
-    const first = timeShape[0];
-    let repeats = 0;
-    for (let i = 0; i < n; i++) {
-      if (timeShape[i] === first) repeats++;
-    }
-    if (repeats < 2 || n % repeats !== 0) return 0;
-    const perChannel = n / repeats;
-    for (let channel = 1; channel < repeats; channel++) {
-      const offset = channel * perChannel;
-      for (let i = 0; i < perChannel; i++) {
-        if (timeShape[offset + i] !== timeShape[i]) return 0;
-      }
-    }
-    return repeats;
-  }
-  function rfShapeArrays(rf, seq) {
-    const magnitude = seq.shapes.get(rf.magShapeId)?.samples;
-    if (!magnitude || magnitude.length < 1) return null;
-    const phase = rf.phaseShapeId > 0 ? seq.shapes.get(rf.phaseShapeId)?.samples ?? null : null;
-    let time = rf.timeShapeId > 0 ? seq.shapes.get(rf.timeShapeId)?.samples ?? null : null;
-    if (time) {
-      const channels = detectPtxTimeShapeChannels(time);
-      if (channels > 1) time = time.subarray(0, time.length / channels);
-    }
-    return { raster: seq.rasterTimes.rfRaster, magnitude, phaseCycles: phase, timeShape: time };
-  }
-  function breakpointCount(shapes) {
-    return Math.min(
-      shapes.magnitude.length,
-      shapes.phaseCycles?.length ?? shapes.magnitude.length,
-      shapes.timeShape?.length ?? shapes.magnitude.length
-    );
-  }
-  function allocate(count, uniform) {
-    return {
-      count,
-      start: new Float64Array(count),
-      width: new Float64Array(count),
-      magnitude: new Float64Array(count),
-      phaseCycles: new Float64Array(count),
-      uniform
-    };
   }
 
   // src/sim/program/pwl.ts
@@ -2276,8 +2494,11 @@ var Pulseq = (() => {
   function effPhaseOff(phaseOffset, phasePPM, b0) {
     return phaseOffset + phasePPM * 1e-6 * GAMMA_HZ_T2 * b0;
   }
-  function decodeAllBlocks(seq) {
-    return decodeBlockRange(seq, 0, seq.blocks.length, createSequenceDecodeContext(seq));
+  function decodeAllBlocks(seq, options) {
+    return decodeBlockRange(seq, 0, seq.blocks.length, createSequenceDecodeContext(seq, options));
+  }
+  function createDisplayDecodeContext(seq) {
+    return createSequenceDecodeContext(seq, { skipRfResponse: deferRfResponses(seq) });
   }
   var UNANALYZED_RF_RESPONSE = Object.freeze({
     carrierAreaDeg: NaN,
@@ -2285,13 +2506,14 @@ var Pulseq = (() => {
     spectrumAnalyzed: false,
     limited: true
   });
-  function createSequenceDecodeContext(seq) {
+  function createSequenceDecodeContext(seq, options = {}) {
     const blockStartTimes = new Float64Array(seq.blocks.length + 1);
     for (let index = 0; index < seq.blocks.length; index++) {
       blockStartTimes[index + 1] = blockStartTimes[index] + blockDurationSeconds(seq, seq.blocks[index]);
     }
     return {
       sequence: seq,
+      skipRfResponse: options.skipRfResponse,
       blockStartTimes,
       classifiedRfUses: classifyRfUses(seq),
       rfResponseCache: /* @__PURE__ */ new Map(),
@@ -2315,11 +2537,12 @@ var Pulseq = (() => {
         const rf = seq.rfs.get(block.rfId);
         if (rf) {
           const use = context.classifiedRfUses[i];
-          const key = `${rf.id}:${block.gxId}:${block.gyId}:${block.gzId}`;
-          let response = context.rfResponseCache.get(key);
-          if (!response) {
-            response = context.skipRfResponse ? UNANALYZED_RF_RESPONSE : analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
-            context.rfResponseCache.set(key, response);
+          let response = UNANALYZED_RF_RESPONSE;
+          if (!context.skipRfResponse) {
+            const key = rfResponseKey(block);
+            const cached = context.rfResponseCache.get(key);
+            response = cached ?? analyzeRfResponse(rf, seq, use, rfGradientContext(seq, block, rf, dur));
+            if (!cached) context.rfResponseCache.set(key, response);
           }
           db.rf = decodeRF(seq, rf, cumulative, dur, use, response);
         }
@@ -2361,6 +2584,23 @@ var Pulseq = (() => {
     return {
       axes: [axis(block.gxId, "gx"), axis(block.gyId, "gy"), axis(block.gzId, "gz")],
       freqOffsetHz: effFreqOff(rf.freqOffset, rf.freqPPM, getB02(seq))
+    };
+  }
+  function rfResponseInput(context, index) {
+    const seq = context.sequence;
+    const block = seq.blocks[index];
+    const rf = block && seq.rfs.get(block.rfId);
+    if (!rf || !Number.isInteger(index)) throw new Error("No RF event at this index.");
+    const shapes = /* @__PURE__ */ new Map();
+    for (const id of [rf.magShapeId, rf.phaseShapeId, rf.timeShapeId]) {
+      const shape = seq.shapes.get(id);
+      if (shape) shapes.set(id, shape);
+    }
+    return {
+      rf,
+      sequence: { shapes, rasterTimes: seq.rasterTimes },
+      use: context.classifiedRfUses[index],
+      gradient: rfGradientContext(seq, block, rf, blockDurationSeconds(seq, block))
     };
   }
   function decodeRF(seq, rf, blockStart, _blockDur, classifiedUse, response) {
@@ -2672,193 +2912,6 @@ var Pulseq = (() => {
     return items.find((item) => item.id === id);
   }
 
-  // src/pulseq/computeBudget.ts
-  var INTERACTIVE_COMPUTE_LIMITS = Object.freeze({
-    kspaceRasterSamples: 12e6,
-    kspaceAdcSamples: 8e6,
-    kspaceGridCandidates: 18e6,
-    derivedRasterSamples: 2e6,
-    /**
-     * Ceiling on the display samples one sequence load may carry to the VS Code
-     * webview, counted as (time, amplitude) pairs across every RF and gradient
-     * waveform. At 12 bytes per pair this bounds the shared binary buffers at
-     * roughly 137 MiB in the extension host and again in the renderer.
-     * Per-waveform detail is reduced uniformly once a sequence would exceed it,
-     * because the alternative is an allocation neither process can satisfy.
-     */
-    displayTransportSamples: 12e6,
-    /**
-     * Gradient spectrogram ceilings. Unlike k-space these are never offered
-     * as a dangerous override: the spectrogram is scoped to the visible
-     * window, so the remedy is always "zoom in" rather than "risk the host".
-     */
-    spectrogramColumns: 1024,
-    spectrogramFftPoints: 16384,
-    spectrogramTotalCells: 4e6,
-    spectrogramInputSamples: 8e6,
-    /** About 61.2 s of stereo audio at 44.1 kHz. */
-    audioSamples: 54e5
-  });
-  var KSPACE_CONFIRMATION_MEMORY_BYTES = 1024 ** 3;
-  function derivedDetailViewLimitSec(gradientRaster, trTimeSec, maxRasterSamples = INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples) {
-    if (!(gradientRaster > 0) || !(maxRasterSamples > 0)) return 0;
-    const sampleLimitedDuration = maxRasterSamples * gradientRaster / 2;
-    if (!(trTimeSec > 0)) return sampleLimitedDuration;
-    return Math.min(sampleLimitedDuration, trTimeSec * 100.5);
-  }
-  function estimateKspaceCost(blocks, gradientRaster, totalDuration) {
-    let adcSamples = 0;
-    let gradientSupportPoints = 0;
-    let rfSupportPoints = 0;
-    for (const block of blocks) {
-      if (block.adc?.numSamples && block.adc.numSamples > 0) {
-        adcSamples += block.adc.numSamples;
-      }
-      for (const gradient of [block.gx, block.gy, block.gz]) {
-        if (gradient && gradient.type !== "none" && gradient.timePoints.length >= 2) {
-          gradientSupportPoints += 2;
-        }
-      }
-      if (block.rf) rfSupportPoints += block.rf.use === "r" ? 2 : 3;
-    }
-    const rasterSamples = gradientRaster > 0 && totalDuration > 0 ? Math.max(2, Math.round(totalDuration / gradientRaster) + 1) : 0;
-    const gridCandidatePoints = rasterSamples + adcSamples + gradientSupportPoints + rfSupportPoints + 2;
-    return { rasterSamples, adcSamples, gridCandidatePoints };
-  }
-  function estimateSequenceKspaceCost(seq, totalDuration) {
-    let adcSamples = 0;
-    let gradientSupportPoints = 0;
-    let rfSupportPoints = 0;
-    const rfUses = classifyRfUses(seq);
-    for (let index = 0; index < seq.blocks.length; index++) {
-      const block = seq.blocks[index];
-      const adc = block.adcId > 0 ? seq.adcs.get(block.adcId) : void 0;
-      if (adc?.numSamples && adc.numSamples > 0) adcSamples += adc.numSamples;
-      for (const id of [block.gxId, block.gyId, block.gzId]) {
-        if (id > 0 && (seq.trapGrads.has(id) || seq.arbitraryGrads.has(id))) {
-          gradientSupportPoints += 2;
-        }
-      }
-      if (block.rfId > 0 && seq.rfs.has(block.rfId)) {
-        rfSupportPoints += rfUses[index] === "r" ? 2 : 3;
-      }
-    }
-    const rasterSamples = seq.rasterTimes.gradientRaster > 0 && totalDuration > 0 ? Math.max(2, Math.round(totalDuration / seq.rasterTimes.gradientRaster) + 1) : 0;
-    return {
-      rasterSamples,
-      adcSamples,
-      gridCandidatePoints: rasterSamples + adcSamples + gradientSupportPoints + rfSupportPoints + 2
-    };
-  }
-  function estimateKspacePeakMemoryBytes(estimate) {
-    const gridBytes = Math.max(0, estimate.gridCandidatePoints) * 1;
-    const adcAndTransferBytes = Math.max(0, estimate.adcSamples) * 43;
-    const fixedOverheadBytes = 2 * 1024 * 1024;
-    return Math.ceil(Math.min(
-      Number.MAX_SAFE_INTEGER,
-      (gridBytes + adcAndTransferBytes) * 1.25 + fixedOverheadBytes
-    ));
-  }
-  function kspaceExceedsInteractiveBudget(estimate) {
-    return estimate.rasterSamples > INTERACTIVE_COMPUTE_LIMITS.kspaceRasterSamples || estimate.adcSamples > INTERACTIVE_COMPUTE_LIMITS.kspaceAdcSamples || estimate.gridCandidatePoints > INTERACTIVE_COMPUTE_LIMITS.kspaceGridCandidates || estimateKspacePeakMemoryBytes(estimate) >= KSPACE_CONFIRMATION_MEMORY_BYTES;
-  }
-  function estimateDerivedCost(blocks, gradientRaster) {
-    let firstGradientTime = Infinity;
-    let lastGradientTime = -Infinity;
-    for (const block of blocks) {
-      for (const gradient of [block.gx, block.gy, block.gz]) {
-        const times = gradient?.timePoints;
-        if (!times?.length) continue;
-        const first = times[0];
-        const last = times[times.length - 1];
-        if (Number.isFinite(first) && first < firstGradientTime) firstGradientTime = first;
-        if (Number.isFinite(last) && last > lastGradientTime) lastGradientTime = last;
-      }
-    }
-    if (!Number.isFinite(firstGradientTime) || !Number.isFinite(lastGradientTime) || lastGradientTime < firstGradientTime || gradientRaster <= 0) {
-      return { rasterSamples: 0, firstGradientTime: null, lastGradientTime: null };
-    }
-    const span = lastGradientTime - firstGradientTime;
-    let rasterSamples = Math.max(1, Math.floor(span / gradientRaster) + 1);
-    const finalRasterTime = firstGradientTime + (rasterSamples - 1) * gradientRaster;
-    if (finalRasterTime < lastGradientTime - 1e-15) rasterSamples++;
-    return { rasterSamples, firstGradientTime, lastGradientTime };
-  }
-  function formatSampleCount(value) {
-    if (value >= 1e6) return `${(value / 1e6).toFixed(1)} million`;
-    if (value >= 1e3) return `${(value / 1e3).toFixed(1)} thousand`;
-    return String(value);
-  }
-  function formatMemorySize(bytes) {
-    const safeBytes = Math.max(0, Number.isFinite(bytes) ? bytes : 0);
-    const kib = 1024;
-    const mib = kib * 1024;
-    const gib = mib * 1024;
-    if (safeBytes >= gib) {
-      const value = safeBytes / gib;
-      return `${value.toFixed(value >= 10 ? 0 : 1)} GiB`;
-    }
-    if (safeBytes >= mib) {
-      const value = safeBytes / mib;
-      return `${value.toFixed(value >= 10 ? 0 : 1)} MiB`;
-    }
-    if (safeBytes >= kib) return `${(safeBytes / kib).toFixed(1)} KiB`;
-    return `${Math.round(safeBytes)} bytes`;
-  }
-  function estimateSpectrogramCost(input) {
-    const span = Math.max(0, (Number.isFinite(input.endSec) ? input.endSec : 0) - (Number.isFinite(input.startSec) ? input.startSec : 0));
-    const raster = input.gradientRaster > 0 ? input.gradientRaster : 1e-5;
-    const inputSamples = Math.max(1, Math.floor(span / raster) + 1);
-    const sampleRate = 1 / raster;
-    const fMax = input.fMaxHz > 0 ? input.fMaxHz : 3e3;
-    const decimationFactor = Math.max(1, Math.floor(sampleRate / (2.5 * fMax)));
-    const decimatedSamples = Math.floor((inputSamples - 1) / decimationFactor) + 1;
-    const windowSamples = input.windowSamples > 0 ? input.windowSamples : 512;
-    const overlap = Number.isFinite(input.overlap) ? Math.min(0.95, Math.max(0, input.overlap)) : 0.75;
-    const hop = Math.max(1, Math.round(windowSamples * (1 - overlap)));
-    const naturalColumns = Math.max(1, Math.floor((decimatedSamples - windowSamples) / hop) + 1);
-    const targetColumns = input.targetColumns > 0 ? input.targetColumns : 256;
-    const columns = Math.min(naturalColumns, targetColumns, INTERACTIVE_COMPUTE_LIMITS.spectrogramColumns);
-    const oversample = input.oversample > 0 ? input.oversample : 3;
-    let fftPoints = 1;
-    while (fftPoints < windowSamples * oversample) fftPoints *= 2;
-    const bins = fftPoints / 2 + 1;
-    return {
-      inputSamples,
-      decimatedSamples,
-      columns,
-      fftPoints,
-      totalCells: columns * bins * (input.includeRf ? 7 : 4),
-      decimationFactor
-    };
-  }
-  function spectrogramBudgetRefusal(estimate) {
-    if (estimate.inputSamples > INTERACTIVE_COMPUTE_LIMITS.spectrogramInputSamples) {
-      return `Zoom in to compute the spectrogram: the visible window needs ${formatSampleCount(estimate.inputSamples)} gradient samples.`;
-    }
-    if (estimate.totalCells > INTERACTIVE_COMPUTE_LIMITS.spectrogramTotalCells) {
-      return `Zoom in or widen the frequency resolution: this spectrogram would need ${formatSampleCount(estimate.totalCells)} cells.`;
-    }
-    if (estimate.fftPoints > INTERACTIVE_COMPUTE_LIMITS.spectrogramFftPoints) {
-      return `Reduce the window length or zero-padding: a ${estimate.fftPoints}-point FFT exceeds the interactive limit.`;
-    }
-    return null;
-  }
-  function estimateAudioCost(startSec, endSec, sampleRate) {
-    const fs = sampleRate > 0 ? sampleRate : 44100;
-    const durationSec = Math.max(0, (Number.isFinite(endSec) ? endSec : 0) - (Number.isFinite(startSec) ? startSec : 0));
-    const frames = Math.floor(durationSec * fs + 1e-9) + 1;
-    return { sampleRate: fs, frames, totalSamples: frames * 2, durationSec };
-  }
-  function audioBudgetRefusal(estimate) {
-    if (estimate.totalSamples > INTERACTIVE_COMPUTE_LIMITS.audioSamples) {
-      const maxDurationSec = (INTERACTIVE_COMPUTE_LIMITS.audioSamples / 2 - 1) / estimate.sampleRate;
-      const rawBufferBytes = INTERACTIVE_COMPUTE_LIMITS.audioSamples * Float32Array.BYTES_PER_ELEMENT;
-      return `The visible window is ${estimate.durationSec.toFixed(1)} s of audio, beyond the ${maxDurationSec.toFixed(1)} s interactive limit (${formatMemorySize(rawBufferBytes)} of stereo samples before browser audio copies). Zoom in or play a bounded preview.`;
-    }
-    return null;
-  }
-
   // src/pulseq/displayDownsampling.ts
   function reduceM4Range(time, values, start, end, maxPoints, emit) {
     const n = Math.max(0, end - start);
@@ -2991,7 +3044,7 @@ var Pulseq = (() => {
   };
   function discard() {
   }
-  function packSequenceBlocks(seq, batchSize = 512) {
+  function packSequenceBlocks(seq, batchSize = 512, context = createDisplayDecodeContext(seq)) {
     const budget = INTERACTIVE_COMPUTE_LIMITS.displayTransportSamples;
     const seriesCount = countSequenceWaveformSeries(seq);
     const cap = seriesCount > 0 ? Math.max(MIN_DISPLAY_PTS, Math.min(MAX_DISPLAY_PTS, Math.floor(budget / seriesCount))) : MAX_DISPLAY_PTS;
@@ -2999,7 +3052,6 @@ var Pulseq = (() => {
     const times = new Float64Array(capacity);
     const values = new Float32Array(capacity);
     const envelope = new Array(seq.blocks.length);
-    const context = createSequenceDecodeContext(seq);
     let cursor = 0;
     for (let start = 0; start < seq.blocks.length; start += batchSize) {
       const end = Math.min(seq.blocks.length, start + batchSize);
@@ -3013,6 +3065,11 @@ var Pulseq = (() => {
       for (let index = 0; index < packed.blocks.length; index++) {
         const block = packed.blocks[index];
         shiftBlockOffsets(block, cursor);
+        if (context.skipRfResponse && block.rf) {
+          const rf = block.rf;
+          rf.key = rfResponseKey(seq.blocks[start + index]);
+          rf.index = start + index;
+        }
         envelope[start + index] = block;
       }
       cursor += packed.sampleCount;
@@ -3023,10 +3080,10 @@ var Pulseq = (() => {
       sampleValues: values.buffer.slice(0, cursor * Float32Array.BYTES_PER_ELEMENT),
       sampleCount: cursor,
       pointsPerWaveform: cap,
-      notice: cap < MAX_DISPLAY_PTS ? `Large sequence: waveform detail was reduced to ${cap} points per event (normally ${MAX_DISPLAY_PTS}) to stay inside the display transfer budget.` : null
+      notice: [cap < MAX_DISPLAY_PTS ? `Large sequence: waveform detail was reduced to ${cap} points per event (normally ${MAX_DISPLAY_PTS}) to stay inside the display transfer budget.` : "", context.skipRfResponse ? "RF responses are calculated on demand. Hover over an RF event to inspect it." : ""].filter(Boolean).join(" ") || null
     };
   }
-  function packSequenceBlockRange(seq, startBlock, endBlock, context = createSequenceDecodeContext(seq), requestedCap = MAX_DISPLAY_PTS, sampleLimit = WINDOW_DETAIL_SAMPLE_LIMIT, window = null) {
+  function packSequenceBlockRange(seq, startBlock, endBlock, context = createDisplayDecodeContext(seq), requestedCap = MAX_DISPLAY_PTS, sampleLimit = WINDOW_DETAIL_SAMPLE_LIMIT, window = null) {
     const start = Math.max(0, Math.min(seq.blocks.length, Math.floor(startBlock)));
     const end = Math.max(start, Math.min(seq.blocks.length, Math.ceil(endBlock)));
     const seriesCount = countSequenceWaveformSeriesRange(seq, start, end);
@@ -3156,12 +3213,6 @@ var Pulseq = (() => {
   }
   function packRf(rf, magnitude, phase) {
     const metrics = waveformMagnitudeMetrics(rf.timePoints, rf.magnitude);
-    const position = rf.response.domain === "position";
-    const responseBands = rf.response.bands.map((band) => {
-      const packed2 = [band.frequencyOffsetHz, band.spectralAreaDeg, band.polarFlipDeg, band.mz];
-      if (position) packed2.push(band.positionM ?? NaN);
-      return packed2;
-    });
     const packed = {
       s: rf.startTime,
       d: rf.duration,
@@ -3176,22 +3227,34 @@ var Pulseq = (() => {
       ar: metrics.area,
       bp: metrics.blockPulse,
       a: rf.amplitude,
-      a0: rf.response.carrierAreaDeg,
-      rb: responseBands,
-      rs: rf.response.spectrumAnalyzed ? 1 : 0,
-      rl: rf.response.limited ? 1 : 0,
+      ...packRfResponse(rf.response),
       fo: rf.freqOffset,
       po: rf.phaseOffset,
       u: rf.use || "u"
       // 'e'=excitation, 'r'=refocusing, 'i'=inversion, 's'=saturation, 'u'=undefined
     };
+    if (magnitude.r) packed.r = 1;
+    return packed;
+  }
+  function packRfResponse(response) {
+    if (response === UNANALYZED_RF_RESPONSE) return { deferred: true };
+    const position = response.domain === "position";
+    const packed = {
+      a0: response.carrierAreaDeg,
+      rs: Number(response.spectrumAnalyzed),
+      rl: Number(response.limited),
+      rb: response.bands.map((band) => {
+        const row = [band.frequencyOffsetHz, band.spectralAreaDeg, band.polarFlipDeg, band.mz];
+        if (position) row.push(band.positionM ?? NaN);
+        return row;
+      })
+    };
     if (position) {
       packed.rd = "p";
-      packed.rx = rf.response.axis ?? "s";
-    } else if (rf.response.domain === "unmodelled") {
+      packed.rx = response.axis ?? "s";
+    } else if (response.domain === "unmodelled") {
       packed.rd = "u";
     }
-    if (magnitude.r) packed.r = 1;
     return packed;
   }
   function packGrad(grad, ref) {
@@ -4845,7 +4908,7 @@ var Pulseq = (() => {
     }
     return { x, y, z, valid: true };
   }
-  function calculatePns(blocks, gradientRaster, hardware, gammaHzPerT = GAMMA_HZ_PER_T) {
+  function calculatePns(blocks, gradientRaster, hardware, gammaHzPerT = GAMMA_HZ_PER_T, window) {
     if (!hardware.valid) return invalidPns("PNS hardware is not initialized.");
     if (!blocks.length) return invalidPns("No sequence loaded.");
     if (gradientRaster <= 0 || gammaHzPerT <= 0) return invalidPns("Missing GradientRasterTime or gamma.");
@@ -4857,8 +4920,8 @@ var Pulseq = (() => {
     ];
     const nonEmpty = waves.filter((wave) => wave.time.length > 0);
     if (!nonEmpty.length) return invalidPns("No gradient waveform available for PNS.");
-    const tFirst = Math.min(...nonEmpty.map((wave) => wave.time[0]));
-    const tLast = Math.max(...nonEmpty.map((wave) => wave.time[wave.time.length - 1]));
+    const tFirst = Math.max(window?.calculationStartSec ?? -Infinity, Math.min(...nonEmpty.map((wave) => wave.time[0])));
+    const tLast = Math.min(window?.displayEndSec ?? Infinity, Math.max(...nonEmpty.map((wave) => wave.time[wave.time.length - 1])));
     if (!Number.isFinite(tFirst) || !Number.isFinite(tLast) || tLast <= tFirst) {
       return invalidPns("No gradient waveform available for PNS.");
     }
@@ -6148,7 +6211,7 @@ var Pulseq = (() => {
       displayEndSec
     };
   }
-  function selectPnsWindowBlocks(blocks, startSec, endSec, hardware) {
+  function selectPnsWindowBlocks(source, startSec, endSec, hardware) {
     const displayStartSec = finiteMin(startSec, endSec);
     const displayEndSec = finiteMax(startSec, endSec, displayStartSec);
     const longestTauMs = Math.max(
@@ -6163,12 +6226,20 @@ var Pulseq = (() => {
       hardware.z.tau3Ms
     );
     const calculationStartSec = Math.max(0, displayStartSec - longestTauMs * 4 / 1e3);
+    const blocks = typeof source === "function" ? source(calculationStartSec, displayEndSec) : source;
     return {
       blocks: overlappingBlocks(blocks, calculationStartSec, displayEndSec),
       calculationStartSec,
       displayStartSec,
       displayEndSec
     };
+  }
+  function calculatePnsWindow(window, raster, hardware) {
+    const span = window.displayEndSec - window.calculationStartSec;
+    if (!(raster > 0) || !(span > 0) || Math.ceil(span / raster) + 1 > INTERACTIVE_COMPUTE_LIMITS.derivedRasterSamples) {
+      throw new Error("The requested PNS detail window is too large. Zoom in further.");
+    }
+    return calculatePns(window.blocks, raster, hardware, void 0, window);
   }
   function overlappingBlocks(blocks, startSec, endSec) {
     return blocks.filter((block) => block.startTime + block.duration > startSec && block.startTime <= endSec);
@@ -6322,7 +6393,7 @@ var Pulseq = (() => {
     return exportKspaceArtifactsFromSequence(seq, sequenceName, options);
   }
   function exportKspaceArtifactsFromSequence(seq, sequenceName, options = {}) {
-    const decoded = decodeAllBlocks(seq);
+    const decoded = decodeAllBlocks(seq, { skipRfResponse: true });
     const totalDuration = getTotalDuration(seq);
     const gradientSupport = options.gradientSupport ?? "all";
     const kspace = calculateKspace(

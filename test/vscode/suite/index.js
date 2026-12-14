@@ -39,6 +39,24 @@ async function run() {
     assert.ok(load.adcCount > 1000, 'spiral fixture should expose ADC samples');
   });
 
+  if (require('node:fs').existsSync(path.join(workspacePath, 'cest.seq'))) {
+    await step('render local CEST sequence with a remembered ASC', async () => {
+      const uri = vscode.Uri.file(path.join(workspacePath, 'cest.seq'));
+      await vscode.commands.executeCommand('seqeyes.test.ascMemory', combinedAscUri);
+      const start = Date.now();
+      await vscode.commands.executeCommand('seqeyes.openSequenceViewer', uri);
+      const load = await waitForLoad(uri);
+      console.log('CEST extension load time (ms)', Date.now() - start);
+      assertLoadState(load, 'cest.seq');
+      assert.equal(load.blockCount, 228144);
+      assert.ok(Math.abs(load.totalDuration - 7429.5936) < 1e-6);
+      await waitForState(state => state.lastLoad?.renderedPnsWindow,
+        'CEST waveform and local PNS drawn with the progress overlay hidden', 30000);
+      console.log('CEST rendered with PNS (ms)', Date.now() - start);
+      await vscode.commands.executeCommand('seqeyes.test.ascMemory', null);
+    });
+  }
+
   await step('export k-space artifacts without native save dialog', async () => {
     await vscode.workspace.fs.createDirectory(exportDir);
     const result = await vscode.commands.executeCommand('seqeyes.test.exportKspace', spiralUri, exportDir);

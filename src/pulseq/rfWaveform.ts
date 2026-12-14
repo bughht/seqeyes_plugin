@@ -142,7 +142,9 @@ export function detectPtxTimeShapeChannels(timeShape: ArrayLike<number>): number
 }
 
 /** Shapes of an RF library entry; a pTx-Pulseq layout yields its first channel. */
-export function rfShapeArrays(rf: RFEntry, seq: PulseqSequence): RfShapeArrays | null {
+export type RfShapeSource = Pick<PulseqSequence, 'shapes' | 'rasterTimes'>;
+
+export function rfShapeArrays(rf: RFEntry, seq: RfShapeSource): RfShapeArrays | null {
     const magnitude = seq.shapes.get(rf.magShapeId)?.samples;
     if (!magnitude || magnitude.length < 1) return null;
     const phase = rf.phaseShapeId > 0 ? seq.shapes.get(rf.phaseShapeId)?.samples ?? null : null;

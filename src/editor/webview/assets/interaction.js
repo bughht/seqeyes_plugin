@@ -218,12 +218,76 @@ function rfBandPositions(bands,axis){
     :fmtRfPosition(bands[0][4])+'\u2026'+fmtRfPosition(bands[bands.length-1][4]);
   return (axis||'s')+'='+positions+' mm';
 }
+function initialRfView(blocks,tr){
+  var first=blocks.find(function(b){return b.rf||b.gx||b.gy||b.gz||b.adc||b.trg;});
+  if(!first||first.s<tr*1.2)return {start:0,duration:tr*1.2};
+  var span=Math.max(tr,first.d);
+  return {start:Math.max(0,first.s-span*.1),duration:span*1.2};
+}
+
+var rfDetails={};
+function resetRfDetails(generation,context){
+  clearTimeout(rfDetails.timer);
+  if(rfDetails.worker)rfDetails.worker.terminate();
+  rfDetails={generation:generation,context:context,cache:new Map(),pending:new Set()};
+}
+
+function finishRfDetail(key,response){
+  var state=rfDetails;
+  if(!state.pending||!state.pending.delete(key))return;
+  state.cache.set(key,response);
+  if(state.cache.size>256)state.cache.delete(state.cache.keys().next().value);
+  if(state.key===key&&state.tooltip.style.display==='block')state.refresh();
+}
+
+// Wait for the pointer to settle before starting a potentially expensive pulse.
+function trackRfTooltip(block,tooltip,refresh){
+  var state=rfDetails,rf=block&&block.rf;
+  state.tooltip=tooltip;state.refresh=refresh;
+  var key=rf&&rf.deferred?rf.key:null;
+  if(state.key===key)return;
+  clearTimeout(state.timer);
+  state.key=key;
+  if(!key||state.cache.has(key)||state.pending.has(key))return;
+  state.timer=setTimeout(function(){
+    if(state!==rfDetails)return;
+    if(tooltip.style.display!=='block'){state.key=null;return;}
+    state.pending.add(key);
+    try{
+      if(!state.context){
+        vscApi.postMessage({command:'requestRfResponse',index:rf.index,key:key,sequenceGeneration:state.generation});
+        return;
+      }
+      if(!state.worker){
+        var url=URL.createObjectURL(new Blob([rfWorkerSource],{type:'text/javascript'}));
+        try{state.worker=new Worker(url);}finally{URL.revokeObjectURL(url);}
+        state.worker.onmessage=function(e){
+          if(state===rfDetails)finishRfDetail(e.data.key,e.data.response);
+        };
+        state.worker.onerror=function(){
+          if(state!==rfDetails)return;
+          state.worker.terminate();state.worker=null;
+          state.pending.forEach(function(k){finishRfDetail(k,null);});
+        };
+      }
+      state.worker.postMessage({key:key,input:Pulseq.rfResponseInput(state.context,rf.index)});
+    }catch(err){finishRfDetail(key,null);}
+  },100);
+}
+
 /**
  * `rd` says how the bands were resolved: absent against a static frequency
  * offset, 'p' along the gradient played with the pulse (positions in `rx`),
  * 'u' under a gradient the analysis cannot represent, so areas only.
  */
 function rfResponseSummary(rf){
+  if(rf.deferred){
+    var cache=rfDetails.cache,key=rf.key;
+    if(!cache.has(key))return '  Analyzing RF…';
+    rf=cache.get(key);
+    cache.delete(key);cache.set(key,rf);
+    if(!rf)return '  RF response unavailable';
+  }
   var position=rf.rd==='p';
   var bands=(rf.rb||[]).filter(function(v){return v&&v.length>=4&&isFinite(v[0])&&isFinite(v[1])&&isFinite(v[2])&&isFinite(v[3])&&(!position||isFinite(v[4]));});
   var area0=fmtFlipAngle(rf.a0),use=(rf.u||'u').toLowerCase();
@@ -254,6 +318,7 @@ function showTooltipAt(cx,cy,ct){
   var ch=cH(),vc=visChannels(),vi2=Math.floor((cy-mc.getBoundingClientRect().top-M.t)/ch);
   if(vi2>=0&&vi2<vc.length){
     var found=findBlockAtTime(ct);
+    trackRfTooltip(found,tt,function(){showTooltipAt(cx,cy,ct);});
     var lines=[],rows=[];
     if(found){
       var blockDt=Math.max(0,Math.min(found.d,ct-found.s));
@@ -282,11 +347,12 @@ function showTooltipAt(cx,cy,ct){
   tt.style.display='none';
 }
 
-function findBlockAtTime(t){
-  var lo=0,hi=BL.length;
-  while(lo<hi){var mid=(lo+hi)>>1;if(BL[mid].s+BL[mid].d<t)lo=mid+1;else hi=mid;}
-  for(var i=lo;i<Math.min(BL.length,lo+2);i++){
-    if(t>=BL[i].s&&t<=BL[i].s+BL[i].d)return BL[i];
+function findBlockAtTime(t,blocks){
+  blocks=blocks||BL;
+  var lo=0,hi=blocks.length;
+  while(lo<hi){var mid=(lo+hi)>>1;if(blocks[mid].s+blocks[mid].d<t)lo=mid+1;else hi=mid;}
+  for(var i=lo;i<Math.min(blocks.length,lo+2);i++){
+    if(t>=blocks[i].s&&t<=blocks[i].s+blocks[i].d)return blocks[i];
   }
   return null;
 }
@@ -371,18 +437,8 @@ mmCanvas.addEventListener('touchmove',function(e){
 mmCanvas.addEventListener('touchend',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 mmCanvas.addEventListener('touchcancel',function(){_mmTouchDrag=false;_mmTouchPinch0=0;});
 
-function scrollMinimapToTouch(touch){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=touch.clientX-r.left,W=mmCanvas.width/dpr;
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=(mc.width/dpr-M.l-M.r)/sc;
-  var viewCenter=frac*TD;
-  ox=viewCenter-vsWidth/2;
-  clampView();
-  draw();if(typeof drawKs==='function')drawKs();drawMinimap();
-}
+function scrollMinimapToTouch(touch){scrollMinimapToMouse(touch);}
 
-/* ── Old mouse minimap ────────────────────────────────────────────── */
 mmCanvas.addEventListener('wheel',function(e){
   e.preventDefault();
   var zf=wheelZoomFactor(e,WHEEL_ZOOM_NOTCH,WHEEL_ZOOM_MAX_STEP);
@@ -390,16 +446,9 @@ mmCanvas.addEventListener('wheel',function(e){
 },{passive:false});
 
 function scrollMinimapToMouse(e){
-  var r=mmCanvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
-  var mx=e.clientX-r.left;  // CSS pixels — e.clientX and r.left are both CSS
-  var W=mmCanvas.width/dpr;  // physical → CSS pixels
-  var frac=Math.max(0,Math.min(1,mx/W));
-  var vsWidth=visibleDuration();
-  // Align viewport CENTER to mouse, not left edge
-  var viewCenter=frac*TD;
-  ox=viewCenter-vsWidth/2;
+  ox=SeqEyesMinimap.offsetAt(mmCanvas,e.clientX,TD,visibleDuration());
   clampView();
-  draw();if(typeof drawKs==='function')drawKs();drawMinimap();
+  draw();drawKs();drawMinimap();
 }
 
 /* ── Helpers ──────────────────────────────────────────────────────────── */
